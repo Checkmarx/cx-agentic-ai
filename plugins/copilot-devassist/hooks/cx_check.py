@@ -1087,6 +1087,12 @@ _API_KEY_RECOVERY_BULLET = (
 )
 
 
+_LOGIN_METADATA_GUIDANCE = (
+    "\nFor cx auth login, use the setup skill to add the known agent version, plugin version, "
+    "and current agent session ID through the optional login flags. Keep the supplied --agent value."
+)
+
+
 def _api_key_recovery_bullet(client):
     if (client == _TELEMETRY_CLIENT and cx_telemetry is not None
             and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3)):
@@ -1100,7 +1106,11 @@ def _api_key_recovery_bullet(client):
 
 def _auth_recovery_options(hook_input):
     client = _telemetry_client(hook_input)
-    return _api_key_recovery_bullet(client) + "\n" + _oauth_recovery_bullet(_load_admin_config(), client=client)
+    return (
+        _api_key_recovery_bullet(client) + "\n"
+        + _oauth_recovery_bullet(_load_admin_config(), client=client)
+        + _LOGIN_METADATA_GUIDANCE
+    )
 
 
 def _oauth_recovery_command(base, tenant, client):

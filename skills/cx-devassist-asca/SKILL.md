@@ -237,8 +237,7 @@ simply deny again citing the ones left undecided.
 
 ### Step 4 — Re-scan (mandatory)
 
-For findings from a realtime hook, use the verification helper below as this step's re-scan
-after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
+After a hook-triggered edit succeeds, run the verification helper below once against the saved file. Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
 
 Verify the fix with a single re-scan of the saved file.
 
@@ -248,7 +247,7 @@ Verify the fix with a single re-scan of the saved file.
 - **If Step 3 was triggered by an on-demand scan (Flow 1)**, the fix itself is a gated write, so the
   hook scans it the first time; there is no separate write to retry. Re-scan the file as below.
 
-Re-run (same shell rules as Flow 1 Step 2; bare `cx` only when on PATH).
+For the ordinary re-scan or fallback, use the same shell rules as Flow 1 Step 2.
 **Do not skip this step** — it verifies remediation worked; it is not optional "proactive scanning".
 
 ```bash
@@ -261,7 +260,7 @@ Re-run (same shell rules as Flow 1 Step 2; bare `cx` only when on PATH).
 & "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" scan asca -s "<file-path>"
 ```
 
-#### Report realtime hook verification
+#### Verify a fix from a realtime hook
 
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
@@ -286,7 +285,7 @@ python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --c
 ~~~
 
 The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use that output for the remediation summary. If the helper is
+existing CLI telemetry command. A successful write alone does not confirm the fix. Use the scan result for the remediation summary and report remaining or inconclusive findings. If the helper is
 unavailable before the scan starts, run the ordinary re-scan once and report its result.
 If the helper reports a telemetry failure, use the scan result it already printed.
 
@@ -320,6 +319,8 @@ Report the out-of-scope findings in the Step 5 summary as pre-existing and unfix
 alone.
 
 ### Suppression — the only ignore rule
+
+On Windows, write the scanner's finding JSON to a UTF-8 temporary file and pass it as `--data "@<path-to-file>"`. Preserve the telemetry options.
 
 For each standalone ignore command below, append `--optional-flags "aiProvider=Gemini;agent=Gemini-cli"`. If the agent runtime exposes the current conversation's session ID, append `;aiAgentSessionId=<actual session ID>` inside the same quoted value. Omit the pair when the session ID is unavailable. Run any ignore command supplied by a Checkmarx hook verbatim.
 
@@ -358,7 +359,7 @@ Checkmarx Output" above):
 
 ```powershell
 # Windows (Gemini CLI Shell = PowerShell — & is mandatory):
-& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type asca --data '{"FileName":"<file_name>","Line":<line>,"RuleID":<rule_id>}'
+& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type asca --data "@<temp-file>"
 ```
 
 After every ignore in the batch succeeds, retry the blocked write once (Step 4). Tell the user which

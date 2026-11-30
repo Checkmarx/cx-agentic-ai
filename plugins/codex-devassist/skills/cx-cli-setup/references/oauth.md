@@ -78,6 +78,8 @@ login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx 
 (`command not found`). The auth deny message **embeds the resolved recovery command with cx's absolute
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
 Windows — while cx isn't yet on PATH). Take that exact cx invocation and append the two login flags:
+Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+
 
 ```bash
 # Use the resolved cx path from the deny message (bare `cx` works only once it is on PATH):

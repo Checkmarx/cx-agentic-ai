@@ -61,6 +61,8 @@ The auth deny message **embeds the resolved recovery command with cx's absolute 
 store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on Windows — while cx
 isn't yet on PATH). Use the path and connection flags from the deny message. Include `--agent=gemini-cli` once:
 
+Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+
 **Unix / macOS / Linux** (`run_shell_command`):
 ```bash
 "$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=gemini-cli 1>/dev/null

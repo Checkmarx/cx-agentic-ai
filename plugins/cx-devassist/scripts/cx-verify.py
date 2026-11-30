@@ -47,7 +47,10 @@ def rule_id(value):
 def finding_key(engine, finding):
     if engine == "asca":
         return rule_id(finding.get("ruleId"))
-    if engine in ("iac", "secrets"):
+    if engine == "iac":
+        title = title_key(finding.get("title"))
+        return (title, title_key(finding.get("similarityId"))) if title else ""
+    if engine == "secrets":
         return title_key(finding.get("title"))
     package = title_key(finding.get("packageName"))
     advisory = "malicious" if finding.get("malicious") is True else title_key(finding.get("cve"))
@@ -79,7 +82,7 @@ def original_findings(engine, context):
             identifier = fallback
         else:
             identifier = safe_value(finding.get("vulnerabilityId")) or fallback
-        originals[key] = (identifier, safe_value(finding.get("severity")))
+        originals.setdefault(key, []).append((identifier, safe_value(finding.get("severity"))))
     if not originals:
         raise ValueError("finding list is empty")
     return originals
@@ -99,7 +102,10 @@ def scan_results(engine, scan):
     elif engine in ("iac", "secrets"):
         if not isinstance(scan, list):
             raise ValueError("scan did not return a finding list")
-        keys = [title_key(row["Title"]) for row in scan]
+        keys = [
+            finding_key(engine, {"title": row["Title"], "similarityId": row.get("SimilarityID")})
+            for row in scan
+        ]
     else:
         rows = scan["Packages"]
         if not isinstance(rows, list):
@@ -120,6 +126,11 @@ def scan_results(engine, scan):
 
 
 def finding_outcome(engine, key, results):
+    if engine == "iac":
+        title, similarity_id = key
+        if key in results or (not similarity_id and any(match[0] == title for match in results)):
+            return "stillPresent"
+        return "inconclusive" if (title, "") in results else "verified"
     if engine != "oss":
         return "stillPresent" if key in results else "verified"
 
@@ -147,11 +158,14 @@ def verify_outcomes(engine, originals, scan_output, exit_status):
             raise ValueError("scan command failed")
         results = scan_results(engine, json.loads(scan_output))
     except (ValueError, KeyError, TypeError):
-        outcomes["inconclusive"] = [identifier for identifier, _ in originals.values()]
+        outcomes["inconclusive"] = [identifier for findings in originals.values() for identifier, _ in findings]
         return outcomes, "verification_scan_failed", verified_keys
-    for key, (identifier, _) in originals.items():
+    for key, findings in originals.items():
         outcome = finding_outcome(engine, key, results)
-        outcomes[outcome].append(identifier)
+        if outcome == "stillPresent" and len(findings) > 1:
+            # A coarse match cannot identify which original occurrences remain.
+            outcome = "inconclusive"
+        outcomes[outcome].extend(identifier for identifier, _ in findings)
         if outcome == "verified":
             verified_keys.add(key)
     reason = "verification_incomplete" if outcomes["inconclusive"] else ""
@@ -226,13 +240,22 @@ def format_ids(values):
     return ",".join(sorted({value for value in values if safe_value(value) and "," not in value})[:10])
 
 
+def outcome_summary(outcomes):
+    return (
+        f'Verified={len(outcomes["verified"])},'
+        f'StillPresent={len(outcomes["stillPresent"])},'
+        f'Inconclusive={len(outcomes["inconclusive"])}'
+    )
+
+
 def telemetry_arguments(agent, engine, context, originals, outcomes, reason, source):
+    findings = [finding for occurrences in originals.values() for finding in occurrences]
     attrs = {
         "remediationMode": "SelfHealing",
-        "requestedCount": str(len(originals)),
+        "requestedCount": str(len(findings)),
         "stillPresentCount": str(len(outcomes["stillPresent"])),
         "inconclusiveCount": str(len(outcomes["inconclusive"])),
-        "vulnerabilityId": format_ids(identifier for identifier, _ in originals.values()),
+        "vulnerabilityId": format_ids(identifier for identifier, _ in findings),
         "reasonCode": reason,
     }
     for state, values in outcomes.items():
@@ -241,7 +264,7 @@ def telemetry_arguments(agent, engine, context, originals, outcomes, reason, sou
         attrs[key] = safe_value(context.get(key))
 
     severity_names = {safe_value(context.get("problemSeverity")).casefold()}
-    severity_names.update(severity.casefold() for _, severity in originals.values())
+    severity_names.update(severity.casefold() for _, severity in findings)
     if "malicious" in severity_names or (engine == "oss" and any(key[1] == "malicious" for key in originals)):
         severity_names.add("critical")
     severity = next((name for name in SEVERITIES if name.casefold() in severity_names), "")
@@ -251,10 +274,7 @@ def telemetry_arguments(agent, engine, context, originals, outcomes, reason, sou
         "--agent", agent, "--ai-provider", CLIENTS[agent][0], "--plugin-type", "CLI",
         "--engine", SCANNERS[engine][1], "--scan-type", engine,
         "--status", "failure" if reason else "success", "--total-count", str(len(outcomes["verified"])),
-        "--status-result", ",".join(
-            f"{label}={len(outcomes[key])}"
-            for key, label in (("verified", "Verified"), ("stillPresent", "StillPresent"), ("inconclusive", "Inconclusive"))
-        ),
+        "--status-result", outcome_summary(outcomes),
         "--event-attributes", ";".join(f"{key}={value}" for key, value in attrs.items() if value),
     ]
     for flag, value in (
@@ -318,6 +338,7 @@ def main(argv=None):
         return scan.returncode
 
     outcomes, reason, verified_keys = verify_outcomes(options.engine, originals, scan.stdout, scan.returncode)
+    print("Verification: " + outcome_summary(outcomes), file=sys.stderr)
     args = telemetry_arguments(options.agent, options.engine, context, originals, outcomes, reason, options.source)
     try:
         send = subprocess.run(

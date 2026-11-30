@@ -62,6 +62,8 @@ The deny message renders that command **for each shell already**, with the detec
 its matching line verbatim. If you are composing it yourself, use the form for **your** shell (full
 table in `references/shells.md`); the three differences are the `&` call operator, the path separator,
 and the null device:
+Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+
 
 ```bash
 # bash / sh (macOS, Linux, Git Bash) — forward slashes, /dev/null
