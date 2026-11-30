@@ -407,6 +407,35 @@ def login_sends_auth_telemetry(cx_exe, timeout=15):
     return code == 0 and "sends authentication telemetry" in out
 
 
+def login_metadata_flags(cx_exe, timeout=3):
+    code, out = _run((cx_exe, "auth", "login", "--help"), timeout=timeout)
+    return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", out)) if code == 0 else set()
+
+
+def oauth_login_metadata_suffix(cx_exe, client, hook_input):
+    """Shell-safe, supported metadata options for a generated browser login command."""
+    if disabled() or client not in _CLIENTS or client == "copilot-vscode":
+        return ""
+    supported = login_metadata_flags(cx_exe)
+    session_id = hook_input.get("sessionId") or hook_input.get("session_id")
+    if client == "cursor":
+        session_id = hook_input.get("conversation_id") or session_id
+    values = {
+        "--agent-version": "",
+        "--cx-plugin-version": "",
+        "--ai-agent-session-id": session_id,
+    }
+    if "--agent-version" in supported:
+        reported_version = hook_input.get("cursor_version", "") if client == "cursor" else ""
+        values["--agent-version"] = detect_agent_version(client, reported_version, timeout=3)
+    if "--cx-plugin-version" in supported:
+        values["--cx-plugin-version"] = plugin_version()
+    return "".join(
+        f" {flag}={value}" for flag, value in values.items()
+        if flag in supported and isinstance(value, str) and value and _safe(value, 128) == value
+    )
+
+
 def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_session_id=""):
     cmd = [cx_exe, "telemetry", "ai",
            "--type", "authentication", "--sub-type", "authentication",

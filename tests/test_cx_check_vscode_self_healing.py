@@ -57,11 +57,11 @@ class OAuthLoginMetadata(unittest.TestCase):
         self.telemetry.disabled.return_value = False
         self.telemetry.detect_agent_version.return_value = "1.0.117"
         self.telemetry.plugin_version.return_value = "1.0.5"
+        self.telemetry.login_metadata_flags.return_value = set(cx_check._OAUTH_METADATA_FLAGS)
         patches = (
             mock.patch.object(cx_check, "cx_telemetry", self.telemetry),
             mock.patch.object(cx_check, "_cx_exe", return_value=self.cx),
             mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-cli"),
-            mock.patch.object(cx_check, "_login_metadata_flags", return_value=set(cx_check._OAUTH_METADATA_FLAGS)),
         )
         for patch in patches:
             self.addCleanup(patch.stop)
@@ -92,10 +92,10 @@ class OAuthLoginMetadata(unittest.TestCase):
 
     def test_older_cli_and_unavailable_metadata(self):
         hook = self.hook(self.login, session="invalid;value")
-        with mock.patch.object(cx_check, "_login_metadata_flags", return_value=set()):
+        with mock.patch.object(self.telemetry, "login_metadata_flags", return_value=set()):
             self.assertIsNone(cx_check._oauth_login_metadata_update(hook))
             self.telemetry.detect_agent_version.assert_not_called()
-        with mock.patch.object(cx_check, "_login_metadata_flags", return_value={"--cx-plugin-version", "--ai-agent-session-id"}):
+        with mock.patch.object(self.telemetry, "login_metadata_flags", return_value={"--cx-plugin-version", "--ai-agent-session-id"}):
             update = cx_check._oauth_login_metadata_update(hook)
         self.assertEqual(update["command"], self.login + " --cx-plugin-version 1.0.5")
 
