@@ -828,6 +828,12 @@ _API_KEY_RECOVERY_BULLET = (
 )
 
 
+_LOGIN_METADATA_GUIDANCE = (
+    "\nFor cx auth login, use the setup skill to add the known agent version, plugin version, "
+    "and current agent session ID through the optional login flags. Keep the supplied --agent value."
+)
+
+
 def _api_key_recovery_bullet():
     if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3):
         args = "auth login --apikey <your-api-key> --agent=" + _telemetry_agent_label().lower()
@@ -1847,6 +1853,7 @@ def cx_check():
                 "ways to authenticate, and they differ in who runs them:\n"
                 + _api_key_recovery_bullet()
                 + "\n" + _oauth_recovery_bullet(_load_admin_config())
+                + _LOGIN_METADATA_GUIDANCE
                 + "\n  It blocks until the developer finishes (~5 min) — run it with a long timeout or "
                 "in the background.\n"
                 "Shell commands are NOT blocked — you may run `cx version`, the bootstrap, tests and "
@@ -1934,6 +1941,7 @@ def cx_check():
                 "URL/tenant before this choice is made.\n"
                 + _api_key_recovery_bullet()
                 + "\n" + _oauth_recovery_bullet(_load_admin_config())
+                + _LOGIN_METADATA_GUIDANCE
                 + "\nOnly `cx auth …` / `cx configure …` commands run until the scanner is authenticated."
             ),
             reason_code="scanner_passthrough",

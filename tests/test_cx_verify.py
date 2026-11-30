@@ -36,6 +36,36 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual("verification_scan_failed", reason)
         self.assertEqual(["1027"], outcomes["inconclusive"])
 
+    def test_repeated_rule_preserves_occurrences_and_keeps_ambiguous_matches_pending(self):
+        context = {"findings": [{"ruleId": 1027}, {"ruleId": 1027}]}
+        originals = verify.original_findings("asca", context)
+        outcomes, reason, verified = verify.verify_outcomes(
+            "asca", originals, b'{"status":true,"scan_details":[{"rule_id":1027}]}', 0,
+        )
+        self.assertEqual(["1027", "1027"], outcomes["inconclusive"])
+        self.assertEqual("verification_incomplete", reason)
+        self.assertFalse(verified)
+
+        outcomes, reason, verified = verify.verify_outcomes(
+            "asca", originals, b'{"status":true,"scan_details":[]}', 0,
+        )
+        self.assertEqual(["1027", "1027"], outcomes["verified"])
+        self.assertEqual("", reason)
+        self.assertEqual({"1027"}, verified)
+
+    def test_iac_distinguishes_occurrences_when_similarity_ids_are_available(self):
+        context = {"findings": [
+            {"title": "Example rule", "similarityId": "first", "vulnerabilityId": "first"},
+            {"title": "Example rule", "similarityId": "second", "vulnerabilityId": "second"},
+        ]}
+        originals = verify.original_findings("iac", context)
+        outcomes, reason, _ = verify.verify_outcomes(
+            "iac", originals, b'[{"Title":"Example rule","SimilarityID":"second"}]', 0,
+        )
+        self.assertEqual(["first"], outcomes["verified"])
+        self.assertEqual(["second"], outcomes["stillPresent"])
+        self.assertEqual("", reason)
+
     def test_oss_requires_a_classified_package_result(self):
         originals = verify.original_findings("oss", {"findings": [
             {"packageName":"@scope/web", "cve":"CVE-1"}, {"packageName":"missing", "cve":"CVE-2"},
@@ -131,6 +161,7 @@ class VerificationTest(unittest.TestCase):
         stderr.flush()
         self.assertEqual(0, code)
         self.assertEqual(output, stdout.buffer.getvalue())
+        self.assertIn(b"Verified=1,StillPresent=0,Inconclusive=0", stderr.buffer.getvalue())
         self.assertIn(b"send deadline", stderr.buffer.getvalue())
         self.assertEqual(2, len(calls))
         self.assertEqual([str(cli), "scan", "asca", "-s", str(source)], calls[0][0])

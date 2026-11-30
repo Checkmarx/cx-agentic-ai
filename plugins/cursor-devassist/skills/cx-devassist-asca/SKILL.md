@@ -247,8 +247,8 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For findings from a realtime hook, use the verification helper below as this step's re-scan
-after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
+For a hook-triggered fix, retry the gated write and run the helper below once against the saved file.
+Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
 
 After the edit succeeds, run the same `cx scan asca -s "<file-path>"` command as Flow 1 (same shell form and canonical path).
 That re-scan validates the finding. A finding is fixed only when the re-scan no longer reports it.
@@ -260,7 +260,7 @@ Do not treat the hook retry as the check, and do not skip this command.
   `StrReplace`/`Write` call, so the hook scans that write the first time. The re-scan command above
   is still required to validate the finding.
 
-#### Report realtime hook verification
+#### Verify a fix from a realtime hook
 
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
@@ -285,8 +285,9 @@ python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --c
 ~~~
 
 The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use that output for the remediation summary. If the helper is
-unavailable before the scan starts, run the ordinary re-scan once and report its result.
+existing CLI telemetry command. Use the rescan result for the remediation summary.
+Report remaining or inconclusive findings as such. If the helper is unavailable before the scan
+starts, run the ordinary re-scan once and report its result.
 If the helper reports a telemetry failure, use the scan result it already printed.
 
 If the re-scan still reports the finding, or the retry is denied, classify what remains against the
@@ -328,6 +329,8 @@ Always finish with this report, even if you asked the user a question, the file 
 Then continue the user's original task. Do not include that sentence in the report, and do not ask what to do next.
 
 ### Suppression — the only ignore rule
+
+On Windows, write the scanner's finding JSON to a UTF-8 temporary file and pass it as `--data "@<path-to-file>"`. Preserve the telemetry options.
 
 For each standalone ignore command below, append `--optional-flags "aiProvider=Cursor;agent=Cursor-cli"`. If the agent runtime exposes the current conversation's session ID, append `;aiAgentSessionId=<actual session ID>` inside the same quoted value. Omit the pair when the session ID is unavailable. Run any ignore command supplied by a Checkmarx hook verbatim.
 
@@ -390,7 +393,7 @@ command, and that second finding is never actually suppressed.
 
 ```powershell
 # PowerShell — preferred: --%, JSON wrapped in one outer quote, inner quotes backslash-escaped
-& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" --% ignore-vulnerability --scan-type asca --data "{\"FileName\":\"example.py\",\"Line\":38,\"RuleID\":4059}"
+& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type asca --data "@<temp-file>"
 ```
 
 ```bash
@@ -400,7 +403,7 @@ command, and that second finding is never actually suppressed.
 
 ```bat
 :: cmd.exe — double-quote the whole value and double each inner "
-"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type asca --data "{""FileName"":""example.py"",""Line"":38,""RuleID"":4059}"
+"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type asca --data "@<temp-file>"
 ```
 
 **Preferred when inline JSON still fails — @file syntax** (see
