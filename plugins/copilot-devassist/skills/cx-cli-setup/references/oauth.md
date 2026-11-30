@@ -49,25 +49,35 @@ discarded (see the security note).
 login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx auth login` exits 127
 (`command not found`). The auth deny message **embeds the resolved recovery command with cx's absolute
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
-Windows — while cx isn't yet on PATH). Use the supplied login command.
+Windows — while cx isn't yet on PATH).
 
-Use the recovery command supplied by the plugin. For a custom environment, replace only
-the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
-and metadata flags, and use the stdout redirection shown for your shell. The plugin
-includes the metadata flags that the installed cx supports.
+When the auth gate supplied a recovery command, keep its resolved executable, agent label,
+and metadata flags. For a custom environment, fill in the confirmed URL and tenant.
+
+For a direct browser sign-in with no recovery command, use the resolved cx executable and the
+confirmed URL and tenant. Build the login command with `--agent=copilot-cli`. Run
+`cx auth login --help` with that executable and include every supported flag with an available value:
+
+- `--agent-version` from the running client (`copilot --version` if needed).
+- `--cx-plugin-version` from the installed plugin's manifest version.
+- `--ai-agent-session-id` from the current agent session when exposed by the runtime.
+
+Replace the metadata placeholders with actual values, and omit any flag with no available value
+or no CLI support. Keep the stdout redirection at the end of the command.
+In terminal Copilot CLI, the login hook can fill missing values from its session payload.
 
 **Bash tool (GitHub Copilot CLI (copilot-agent) / macOS / Linux):**
 ```bash
-# Use the resolved cx path from the deny message (bare `cx` works only once it is on PATH):
-"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli 1>/dev/null
+# Use the resolved cx executable path:
+"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>/dev/null
 ```
 
 **PowerShell tool (Copilot CLI on Windows):**
 ```powershell
 # Use the & call operator (required for paths with spaces) and $null to suppress stdout:
-& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli 1>$null
+& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>$null
 ```
-Replace the path above with the resolved cx path shown in the gate's deny message.
+Replace the example path with the resolved cx executable path.
 The `&` call operator is mandatory in PowerShell when invoking an executable by absolute path.
 Use `1>$null` (not `1>/dev/null`) to suppress the live token on PowerShell.
 Run this with the **powershell tool**, not the Bash tool.

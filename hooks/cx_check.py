@@ -906,12 +906,14 @@ _LOGIN_METADATA_GUIDANCE = (
 )
 
 
-def _api_key_recovery_bullet():
+def _api_key_recovery_bullet(hook_input=None):
     if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3):
         args = "auth login --apikey <your-api-key> --agent=" + _telemetry_agent_label().lower()
+        if hook_input is not None:
+            args += cx_telemetry.login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
         return (
             "- API key (ask this first): this CLI supports API-key sign-in. Give the developer "
-            "this command to run in their own terminal. Keep the key out of chat.\n    "
+            "this command to run in their own terminal. Keep the metadata flags and keep the key out of chat.\n    "
             + _cx_recovery_command_str(args)
         )
     return _API_KEY_RECOVERY_BULLET
@@ -938,7 +940,7 @@ def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
     branch has not short-circuited -- so admin-over-history precedence lives exactly once, as branch
     order; tests inject explicit lists."""
     metadata_suffix = (
-        cx_telemetry.oauth_login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
+        cx_telemetry.login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
         if cx_telemetry is not None and hook_input is not None else ""
     )
     base = cfg.get("cx_base_auth_uri")
@@ -2046,7 +2048,7 @@ def cx_check():
                 "(/cx-cli-setup) for the guided flow. ASK THE DEVELOPER WHICH METHOD FIRST — do not "
                 "assume OAuth and do not ask for a URL/tenant before this choice is made. There are two "
                 "ways to authenticate, and they differ in who runs them:\n"
-                + _api_key_recovery_bullet()
+                + _api_key_recovery_bullet(hook_input)
                 + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
                 + _LOGIN_METADATA_GUIDANCE
 
@@ -2128,7 +2130,7 @@ def cx_check():
                 "allow everything UNSCANNED. Re-authenticate via the cx-cli-setup skill (/cx-cli-setup). "
                 "ASK THE DEVELOPER WHICH METHOD FIRST — do not assume OAuth and do not ask for a "
                 "URL/tenant before this choice is made.\n"
-                + _api_key_recovery_bullet()
+                + _api_key_recovery_bullet(hook_input)
                 + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
                 + _LOGIN_METADATA_GUIDANCE
 

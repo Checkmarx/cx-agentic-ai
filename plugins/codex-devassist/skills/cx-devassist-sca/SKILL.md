@@ -303,43 +303,16 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
+Verification is the re-scan command in this step. The hook retry only unblocks the write; it is not the check:
 
-Verify the fix with a single re-scan of the saved manifest.
-
-- **If Step 3 was triggered by a hook-blocked `apply_patch`**, retry the exact gated edit once. After it succeeds, re-run the Flow 1 Step 2
-  command (?scan oss-realtime -s?, with its proxy-clearing wrapper and absolute manifest path).
+- **If Step 3 was triggered by a hook-blocked `apply_patch`**, validate by re-running the Flow 1 Step 2
+  command (`scan oss-realtime -s`, with its proxy-clearing wrapper and absolute manifest path) on the
+  same manifest, for vulnerable and malicious packages. That re-scan validates the package: it is
+  resolved only when the re-scan no longer reports it. Then retry that exact `apply_patch` once so the
+  gate can accept the write. The hook retry is not the check.
 - **If Step 3 was triggered by an on-demand scan (Flow 1)**, applying the fix is itself a gated
   `apply_patch` call to the manifest, so the hook scans that write the first time. There is no separate
   write to retry. Still run the re-scan command above; that re-scan validates the package.
-
-#### Verify a fix from a realtime hook
-
-Use the original findings from the trusted hook output for the batch you attempted to fix.
-Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
-Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the CLI removes verified findings from the file. Keep those findings out of later attempts.
-For this scanner, each entry uses these fields:
-
-~~~text
-{"packageName": "<original package>", "cve": "<original CVE>"}
-~~~
-
-For a malicious package use `malicious: true` in place of `cve` and include the original
-`packageVersion` when known. Preserve the proxy settings from the ordinary OSS re-scan.
-A package the scanner does not classify remains pending.
-Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
-
-Run this command once after the gated edit succeeds.
-In PowerShell, invoke the quoted executable path with `&`.
-
-~~~text
-"<absolute-cx-path>" scan oss-realtime -s "<absolute-source-path>" --agent Codex-cli --verify-fix "<context-path>"
-~~~
-
-The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 The re-scan reads the WHOLE manifest, so it also reports vulnerable packages you never touched. Only a
 package you changed that is still reported, or a finding in the version you moved to (including a
@@ -423,8 +396,8 @@ the same as silent.
   unresolved; only a human acknowledgment in Checkmarx Dev Assist accepts one, and that is not this
   skill's action to take or to offer as a choice.
 - Apply every fix only with `apply_patch` on the manifest — never an install or lockfile command; those
-  escape the gate and cannot be verified. Use only the documented rescan,
-  and `cx ignore-vulnerability` command in the suppression step. The suppression rule for malicious packages still applies.
+  escape the gate and cannot be verified. The only shell command this flow may run is the documented
+  `cx ignore-vulnerability` command in "Suppression" (never for a malicious package).
 - Only modify the dependency entries corresponding to the identified findings.
 - Insert clear `TODO` comments where a finding cannot be safely auto-remediated.
 - Remediation must be deterministic, auditable, and fully automated.

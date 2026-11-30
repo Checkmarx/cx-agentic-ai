@@ -1,6 +1,6 @@
 ---
 name: cx-cli-setup
-description: "Installs, configures, and authenticates the Checkmarx cx CLI (API key or browser OAuth sign-in). Use when the cx CLI is missing, outdated, or not authenticated. Invoke as: /cx-cli-setup"
+description: "Installs, configures, and authenticates the Checkmarx cx CLI (API key or browser OAuth sign-in). Use for direct Checkmarx sign-in requests or when the cx CLI is missing, outdated, or not authenticated. Invoke as: /cx-cli-setup"
 ---
 
 # CX CLI Setup
@@ -113,6 +113,11 @@ sentinel bypasses the numeric check (auth still applies); don't treat `dev` as a
 
 ## Phase 2 — Authenticate the CLI
 
+If the developer directly asks to sign in with an API key, go to Path A. If they ask to
+sign in with a browser, go to [Path B](references/oauth.md). Both routes apply even if no
+file action has triggered the auth gate. For browser sign-in, use any URL and tenant
+already supplied and ask only for details still needed.
+
 Two methods: **API key** (simplest — the key encodes server URL, auth URL, and tenant) and **browser
 sign-in (OAuth)** (logs in via browser/MFA; saves a refresh token as `cx_apikey`).
 
@@ -148,10 +153,15 @@ When the login help documents API-key sign-in, give the developer this command t
 own terminal:
 
 ```bash
-cx auth login --apikey <your-api-key> --agent=cursor-cli
+cx auth login --apikey <your-api-key> --agent=cursor-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id>
 ```
 
-For API-key login from an agent session, check that `cx auth login --help` lists the optional metadata flags. When supported, pass the running client version with `--agent-version`, the installed plugin manifest version with `--cx-plugin-version`, and the actual session ID with `--ai-agent-session-id` when the runtime exposes it. Omit unknown values. Include the same flags in the command the developer runs in their terminal.
+Keep metadata already supplied in a recovery command. For each missing value, check
+`cx auth login --help` and include the supported flag when you can determine the actual
+value. Use the running client version for `--agent-version`, the installed plugin
+manifest for `--cx-plugin-version`, and the current runtime session ID for
+`--ai-agent-session-id`. Omit unavailable or unsupported flags and give the developer
+the final command with the key placeholder.
 
 
 Use this fallback only after confirming that the installed CLI lacks API-key sign-in. A global
@@ -208,8 +218,8 @@ authenticated, and the security hooks are enforcing." If a scannable-file write 
 
 If invoked only because credentials expired (CLI already installed and configured), skip Phases 0–1
 and start at Phase 2: "Your Checkmarx One credentials have expired. Let's re-authenticate — no
-reconfiguration needed." Re-show the Question 1 auth-method choice, pre-selecting the method the
-developer originally used, then route: **API key →** generate a new key and follow Phase 2 Path A
+reconfiguration needed." If the developer already chose a method, use that choice. Otherwise re-show Question 1
+with the previous method suggested, then route: **API key →** generate a new key and follow Phase 2 Path A
 (keys expire after 30–365 days per tenant policy); **Browser sign-in →**
 `references/oauth.md` (re-auth section).
 

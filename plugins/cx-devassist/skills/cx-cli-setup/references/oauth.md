@@ -58,16 +58,25 @@ discarded (see the security note).
 login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx auth login` exits 127
 (`command not found`). The auth deny message **embeds the resolved recovery command with cx's absolute
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
-Windows — while cx isn't yet on PATH). Use the supplied login command.
-Use the recovery command supplied by the plugin. For a custom environment, replace only
-the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
-and metadata flags, and use the stdout redirection shown for your shell. The plugin
-includes the metadata flags that the installed cx supports.
+Windows — while cx isn't yet on PATH).
+When the auth gate supplied a recovery command, keep its resolved executable, agent label,
+and metadata flags. For a custom environment, fill in the confirmed URL and tenant.
+
+For a direct browser sign-in with no recovery command, use the resolved cx executable and the
+confirmed URL and tenant. Build the login command with `--agent=claude-cli`. Run
+`cx auth login --help` with that executable and include every supported flag with an available value:
+
+- `--agent-version` from the running client (`claude --version` if needed).
+- `--cx-plugin-version` from the installed plugin's manifest version.
+- `--ai-agent-session-id` from the current agent session when exposed by the runtime.
+
+Replace the metadata placeholders with actual values, and omit any flag with no available value
+or no CLI support. Keep the stdout redirection at the end of the command.
 
 
 ```bash
-# Use the resolved cx path from the deny message (bare `cx` works only once it is on PATH):
-"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=claude-cli 1>/dev/null
+# Use the resolved cx executable path:
+"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=claude-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>/dev/null
 ```
 
 **Run this YOURSELF with the Bash tool — do NOT hand it to the developer with the `!` prefix.** This

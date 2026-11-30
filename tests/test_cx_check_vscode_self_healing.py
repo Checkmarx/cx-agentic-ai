@@ -113,6 +113,34 @@ class OAuthLoginMetadata(unittest.TestCase):
         with mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-vscode"):
             self.assertIsNone(cx_check._oauth_login_metadata_update(self.hook(self.login)))
 
+    def test_direct_browser_login_with_canonical_powershell_path(self):
+        local_app_data = os.path.dirname(self.cx)
+        expected = os.path.join(local_app_data, "Checkmarx", "cx", "cx.exe")
+        command = self.login.replace(self.cx, r"$env:LOCALAPPDATA\Checkmarx\cx\cx.exe")
+        with (
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": local_app_data}),
+            mock.patch.object(cx_check, "_cx_exe", return_value=expected),
+        ):
+            updated = cx_check._oauth_login_metadata_update(self.hook(command + " 1>$null"))
+            self.assertEqual(updated["command"], command + " --agent-version 1.0.117 "
+                             "--cx-plugin-version 1.0.5 --ai-agent-session-id session-123 1>$null")
+            unsafe = command.replace("$env:LOCALAPPDATA", "$env:UNRELATED")
+            self.assertIsNone(cx_check._oauth_login_metadata_update(self.hook(unsafe)))
+
+    def test_direct_browser_login_with_canonical_bash_path(self):
+        home = os.path.dirname(self.cx)
+        expected = os.path.join(home, ".checkmarx", "bin", "cx")
+        command = self.login[2:].replace(self.cx, "$HOME/.checkmarx/bin/cx")
+        payload = self.hook(command + " 1>/dev/null")
+        payload["toolName"] = "bash"
+        with (
+            mock.patch.dict(os.environ, {"HOME": home}),
+            mock.patch.object(cx_check, "_cx_exe", return_value=expected),
+        ):
+            updated = cx_check._oauth_login_metadata_update(payload)
+        self.assertEqual(updated["command"], command + " --agent-version 1.0.117 "
+                         "--cx-plugin-version 1.0.5 --ai-agent-session-id session-123 1>/dev/null")
+
     def test_bash_preserves_redirect_and_passes_current_session(self):
         hook = self.hook(self.login[2:] + " 1>/dev/null")
         hook["toolName"] = "bash"
