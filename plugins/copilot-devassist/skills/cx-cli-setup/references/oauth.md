@@ -51,7 +51,10 @@ login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx 
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
 Windows — while cx isn't yet on PATH). Take that exact cx invocation and append the two login flags:
 
-Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+For Copilot CLI browser login, the plugin's shell hook fills in available agent, plugin, and
+session metadata when the installed cx supports the optional login flags. Pass `--agent=copilot-cli`
+on the confirmed command so the hook can recognize the plugin login. Run the login as a single shell
+command with the shown stdout redirection.
 
 **Bash tool (GitHub Copilot CLI (copilot-agent) / macOS / Linux):**
 ```bash
