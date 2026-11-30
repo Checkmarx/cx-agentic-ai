@@ -130,15 +130,10 @@ When the login help documents API-key sign-in, give the developer this command t
 own terminal:
 
 ```bash
-cx auth login --apikey <your-api-key> --agent=gemini-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id>
-```
+cx auth login --apikey <your-api-key> --agent=gemini-cli```
 
-Keep metadata already supplied in a recovery command. For each missing value, check
-`cx auth login --help` and include the supported flag when you can determine the actual
-value. Use the running client version for `--agent-version`, the installed plugin
-manifest for `--cx-plugin-version`, and the current runtime session ID for
-`--ai-agent-session-id`. Omit unavailable or unsupported flags and give the developer
-the final command with the key placeholder.
+Give the developer exactly this command with the key placeholder; add no other flags. cx reads
+the agent and plugin versions from this extension when it reports the sign-in.
 
 
 Use this fallback only after confirming that the installed CLI lacks API-key sign-in. A global

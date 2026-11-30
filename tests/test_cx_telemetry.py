@@ -73,6 +73,7 @@ class CopiesTest(unittest.TestCase):
                 gate = _read(os.path.join(_hooks(name), "cx_check.py")).decode("utf-8")
                 for needle in ("import cx_telemetry", '"--agent", _telemetry_agent_label()',
                                '_telemetry("note_unauthenticated", _credential_mtime())',
+                               '_telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe()',
                                '_telemetry("on_gate_pass"', "cred_mtime=_credential_mtime()",
                                '_telemetry("note_login_command"', "cx_telemetry.credential_mtime("):
                     self.assertIn(needle, gate)
@@ -87,20 +88,16 @@ class CopiesTest(unittest.TestCase):
                 want = json.loads(_read(os.path.join(_ROOT, *_PLUGINS[name][1])).decode("utf-8-sig"))["version"]
                 self.assertEqual(_load(name).plugin_version(), want)
 
-    def test_every_agent_templates_supported_oauth_metadata_before_the_shell_runs(self):
-        hosts = {
-            "claude": ("claude-cli", {"session_id": "current-session"}),
-            "copilot": ("copilot-cli", {"sessionId": "current-session"}),
-            "gemini": ("gemini-cli", {"session_id": "current-session"}),
-            "cursor": ("cursor-cli", {"conversation_id": "current-session", "cursor_version": "2.4.1"}),
-            "codex": ("codex-cli", {"session_id": "current-session"}),
-        }
-        help_text = "      --agent-version string\n      --cx-plugin-version string\n      --ai-agent-session-id string"
+    def test_every_agent_shows_short_login_commands(self):
+        # cx reads the versions from the plugin's context file, so the commands carry only the agent.
+        labels = {"claude": "claude-cli", "copilot": "copilot-cli", "gemini": "gemini-cli",
+                  "cursor": "cursor-cli", "codex": "codex-cli"}
+        metadata = ("--agent-version", "--cx-plugin-version", "--ai-agent-session-id")
         with tempfile.TemporaryDirectory() as state, mock.patch.dict(
             os.environ, {"CX_LOG_DIR": state, "CX_TELEMETRY_DISABLE": "0", "CX_ASSISTANT": ""},
         ):
             for name in _SHIPPED:
-                label, payload = hosts[name]
+                label = labels[name]
                 telemetry = _load(name)
                 spec = importlib.util.spec_from_file_location(
                     "oauth_gate_" + name, os.path.join(_hooks(name), "cx_check.py")
@@ -111,66 +108,39 @@ class CopiesTest(unittest.TestCase):
                     self.subTest(agent=name),
                     mock.patch.object(gate, "cx_telemetry", telemetry),
                     mock.patch.object(gate, "_cx_exe", return_value="cx"),
-                    mock.patch.object(telemetry, "_run", return_value=(0, help_text)) as probe,
-                    mock.patch.object(telemetry, "detect_agent_version", return_value="2.4.1") as version,
-                    mock.patch.object(telemetry, "plugin_version", return_value="1.0.5"),
+                    mock.patch.object(telemetry, "_run", return_value=(0, "Browser sign-in")) as probe,
                 ):
                     for config, history, expected_environment in (
                         ({"cx_base_auth_uri": "https://example.test", "cx_tenant": "dev"}, [],
                          "--base-auth-uri https://example.test --tenant dev"),
-                        ({}, [("https://example.test", "dev")], "--base-auth-uri <url> --tenant <tenant>"),
+                        ({}, [("https://example.test", "dev")], "--base-auth-uri https://example.test --tenant dev"),
                         ({}, [], "--base-auth-uri <url> --tenant <tenant>"),
                     ):
-                        options = gate._oauth_recovery_bullet(config, history=history, hook_input=payload)
+                        options = gate._oauth_recovery_bullet(config, history=history)
                         commands = [line for line in options.splitlines() if "auth login --base-auth-uri" in line]
                         self.assertTrue(commands)
                         self.assertIn(expected_environment, options)
                         for command in commands:
                             self.assertIn(f"--agent={label}", command)
-                            self.assertIn("--agent-version=2.4.1", command)
-                            self.assertIn("--cx-plugin-version=1.0.5", command)
-                            self.assertIn("--ai-agent-session-id=current-session", command)
-                    self.assertEqual(probe.call_args_list, [
-                        mock.call(("cx", "auth", "login", "--help"), timeout=3),
-                    ] * 3)
-                    self.assertEqual(version.call_args.args[1], payload.get("cursor_version", ""))
+                            for flag in metadata:
+                                self.assertNotIn(flag, command)
+                    probe.assert_not_called()
                     if name != "copilot":
-                        probe.return_value = (0, "sends authentication telemetry\n" + help_text)
-                        api_key = gate._api_key_recovery_bullet(payload)
-                        self.assertIn(f"auth login --apikey <your-api-key> --agent={label}", api_key)
-                        self.assertIn("--agent-version=2.4.1", api_key)
-                        self.assertIn("--cx-plugin-version=1.0.5", api_key)
-                        self.assertIn("--ai-agent-session-id=current-session", api_key)
+                        probe.return_value = (0, "sends authentication telemetry\n")
+                        api_key = gate._api_key_recovery_bullet()
+                        command = next(line for line in api_key.splitlines() if "auth login --apikey" in line)
+                        self.assertTrue(command.rstrip().rstrip('"').endswith(
+                            f"auth login --apikey <your-api-key> --agent={label}"), command)
                         probe.return_value = (0, "Browser sign-in")
-                        self.assertNotIn("auth login --apikey", gate._api_key_recovery_bullet(payload))
+                        self.assertNotIn("auth login --apikey", gate._api_key_recovery_bullet())
 
 
 
 @unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
 class HelpersTest(unittest.TestCase):
-    def test_oauth_metadata_omits_unsupported_and_unsafe_values(self):
-        with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
-            cx_telemetry, "_run", return_value=(0, "      --ai-agent-session-id string\n"),
-        ):
-            self.assertEqual(cx_telemetry.login_metadata_suffix(
-                "cx", "copilot-cli", {"sessionId": "unsafe;session"},
-            ), "")
-            self.assertEqual(cx_telemetry.login_metadata_suffix(
-                "cx", "copilot-cli", {"sessionId": "safe-session"},
-            ), " --ai-agent-session-id=safe-session")
-            self.assertEqual(cx_telemetry.login_metadata_suffix(
-                "cx", "copilot-vscode", {"sessionId": "safe-session"},
-            ), "")
-        with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
-            cx_telemetry, "_run", return_value=(0, "Browser sign-in"),
-        ):
-            self.assertEqual(cx_telemetry.login_metadata_suffix(
-                "cx", "copilot-cli", {"sessionId": "safe-session"},
-            ), "")
-
     def test_agent_labels_match_ast_cli(self):
-        expected = {"claude": "Claude-cli", "copilot-cli": "Copilot-cli", "copilot-vscode": "Copilot-VSCode",
-                    "gemini-cli": "Gemini-cli", "cursor": "Cursor-cli", "codex": "Codex-cli", "nope": ""}
+        expected = {"claude": "Claude-CLI", "copilot-cli": "Copilot-CLI", "copilot-vscode": "Copilot-VSCode",
+                    "gemini-cli": "Gemini-CLI", "cursor": "Cursor-CLI", "codex": "Codex-CLI", "nope": ""}
         for client, label in expected.items():
             self.assertEqual(cx_telemetry.agent_label(client), label)
 
@@ -194,7 +164,8 @@ class HelpersTest(unittest.TestCase):
     def test_auth_command(self):
         cmd = cx_telemetry.auth_command("cx", "claude", "2.1.4", "1.0.3", "OAuth")
         self.assertEqual(cmd[:3], ["cx", "telemetry", "ai"])
-        for flag, value in (("--agent", "Claude-cli"), ("--type", "authentication"), ("--status", "success"),
+        for flag, value in (("--agent", "Claude-CLI"), ("--ai-provider", "Claude"),
+                            ("--type", "authentication"), ("--status", "success"),
                             ("--plugin-type", "CLI"), ("--agent-version", "2.1.4"),
                             ("--cx-plugin-version", "1.0.3"), ("--event-attributes", "authMethod=OAuth")):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
@@ -202,7 +173,7 @@ class HelpersTest(unittest.TestCase):
     def test_terminal_api_key_confirmation_includes_copilot_metadata(self):
         cmd = cx_telemetry.auth_command("cx", "copilot-cli", "1.0.117", "1.0.5", "APIKey", "session-123")
         for flag, value in (
-            ("--agent", "Copilot-cli"), ("--ai-provider", "Copilot"),
+            ("--agent", "Copilot-CLI"), ("--ai-provider", "Copilot"),
             ("--agent-version", "1.0.117"), ("--cx-plugin-version", "1.0.5"),
             ("--event-attributes", "authMethod=APIKey;aiAgentSessionId=session-123"),
         ):
@@ -233,10 +204,12 @@ class _TempDirs(unittest.TestCase):
         with open(os.path.join(self.dir, cx_telemetry.STATE_FILE), "r", encoding="utf-8") as f:
             return json.load(f)
 
-    def write_credential(self, mtime):
+    def write_credential(self, mtime, session_id=""):
         path = os.path.join(self.cxdir, "checkmarxcli.yaml")
         with open(path, "w", encoding="utf-8") as f:
             f.write("cx_apikey: x\n")
+            if session_id:
+                f.write("cx_session_id: %s\n" % session_id)
         os.utime(path, (mtime, mtime))
 
 
@@ -288,6 +261,15 @@ class GatePassTest(_TempDirs):
         args = self.spawned[-1]
         self.assertEqual(args[args.index("--auth-method") + 1], "OAuth")
 
+    def test_new_login_passes_the_session_id_seen_while_unauthenticated(self):
+        self.mark_sent()
+        self.write_credential(100.0, session_id="old-session")
+        cx_telemetry.note_unauthenticated(self.dir, 100.0)
+        self.assertEqual(self.state()["pending_session"], "old-session")
+        cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=200.0)
+        args = self.spawned[-1]
+        self.assertEqual(args[args.index("--session-baseline") + 1], "old-session")
+
     def test_timeout_without_a_credential_change_is_not_a_login(self):
         self.mark_sent()
         cx_telemetry.note_unauthenticated(self.dir, 100.0)
@@ -308,9 +290,39 @@ class GatePassTest(_TempDirs):
         self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "claude", "cx", "9.9.9", cred_mtime=1.0), "context")
         self.assertNotIn("--auth-method", self.spawned[-1])
 
+    def test_context_without_the_agent_version_is_refreshed_once_the_gate_knows_it(self):
+        self.mark_sent()
+        cx_telemetry.write_context(self.dir, "", "1.0.3")  # written by Cursor's first scan hook
+        self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "cursor", "cx", "", cred_mtime=1.0), "")
+        self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "cursor", "cx", "2.4.1", cred_mtime=1.0), "context")
+        cx_telemetry.write_context(self.dir, "2.4.1", "1.0.3")
+        self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "cursor", "cx", "2.4.1", cred_mtime=1.0), "")
+
+    def test_unauthenticated_gate_writes_the_context_before_login(self):
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "claude", "cx"), "context")
+        self.assertEqual(self.spawned[-1][:5], ["context", "--state-dir", self.dir, "--client", "claude"])
+        self.assertNotIn("--auth-method", self.spawned[-1])
+
+    def test_one_context_worker_while_every_call_is_blocked(self):
+        now = time.time()
+        cx_telemetry.prepare_login_context(self.dir, "claude", "cx", now=now)
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "claude", "cx", now=now + 5), "")
+        later = now + cx_telemetry.CONTEXT_RETRY_AFTER + 1
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "claude", "cx", now=later), "context")
+        self.assertEqual(len(self.spawned), 2)
+
+    def test_fresh_context_needs_no_pre_login_worker(self):
+        cx_telemetry.write_context(self.dir, "2.1.4", "1.0.3")
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "claude", "cx"), "")
+        cx_telemetry.write_context(self.dir, "", "1.0.3")
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "cursor", "cx", "2.4.1"), "context")
+        args = self.spawned[-1]
+        self.assertEqual(args[args.index("--agent-version") + 1], "2.4.1")
+
     def test_disabled_is_a_no_op(self):
         with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "1"}):
             self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "claude", "cx"), "")
+            self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "claude", "cx"), "")
             cx_telemetry.note_unauthenticated(self.dir, 1.0)
         self.assertEqual(self.spawned, [])
         self.assertFalse(os.path.exists(os.path.join(self.dir, cx_telemetry.STATE_FILE)))
@@ -319,6 +331,8 @@ class GatePassTest(_TempDirs):
         missing = os.path.join(self.dir, "missing")
         self.assertEqual(cx_telemetry.on_gate_pass(missing, "claude", "cx"), "")
         self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "unknown-client", "cx"), "")
+        self.assertEqual(cx_telemetry.prepare_login_context(missing, "claude", "cx"), "")
+        self.assertEqual(cx_telemetry.prepare_login_context(self.dir, "unknown-client", "cx"), "")
         cx_telemetry.note_unauthenticated(missing, 1.0)
         cx_telemetry.note_login_command(missing, "cx auth login")
         with open(os.path.join(self.dir, cx_telemetry.STATE_FILE), "w", encoding="utf-8") as f:
@@ -391,7 +405,8 @@ class SendTest(_TempDirs):
         self.assertTrue(ok)
         self.assertEqual(self.state(), {"auth_sent": True})
         sends = [c for c in calls if "--type" in c]
-        self.assertEqual(sends[0][sends[0].index("--agent") + 1], "Cursor-cli")
+        self.assertEqual(sends[0][sends[0].index("--agent") + 1], "Cursor-CLI")
+        self.assertEqual(sends[0][sends[0].index("--ai-provider") + 1], "Cursor")
 
     def test_failure_leaves_it_unsent(self):
         ok, _ = self.send(code=1)
@@ -441,14 +456,37 @@ class SendTest(_TempDirs):
         self.assertIn("CX_PLUGIN_TYPE=CLI\n", context)
 
     def test_worker_defers_cli_auth_to_supported_login_command(self):
+        self.write_credential(100.0, session_id="new-session")
         args = ["auth", "--state-dir", self.dir, "--client", "copilot-cli",
-                "--cx", "cx", "--agent-version", "1.7.2"]
+                "--cx", "cx", "--agent-version", "1.7.2", "--auth-method", "OAuth",
+                "--session-baseline", "old-session"]
         with mock.patch.object(cx_telemetry, "_run", return_value=(0, "sends authentication telemetry")) as run, \
                 mock.patch.object(cx_telemetry, "send_auth_event") as send:
             self.assertEqual(cx_telemetry.worker_main(args), 0)
             run.assert_called_once_with(("cx", "auth", "login", "--help"), timeout=15)
             send.assert_not_called()
             self.assertTrue(os.path.exists(os.path.join(self.dir, cx_telemetry.CONTEXT_FILE)))
+        self.assertEqual(self.state(), {"auth_sent": True}, "cx's own event counts: no retry every 30 minutes")
+
+    def test_worker_sends_when_cx_did_not_report_the_login(self):
+        # The supported cx only reports `cx auth login --agent ...`. A login without --agent, or
+        # through `cx configure`, leaves the session id unchanged, so the plugin sends the event.
+        for session_id, baseline in (("same-session", "same-session"), ("", "")):
+            with self.subTest(session_id=session_id):
+                self.write_credential(100.0, session_id=session_id)
+                args = ["auth", "--state-dir", self.dir, "--client", "claude", "--cx", "cx",
+                        "--agent-version", "2.1.4", "--auth-method", "APIKey", "--session-baseline", baseline]
+                with mock.patch.object(cx_telemetry, "_run", return_value=(0, "sends authentication telemetry")), \
+                        mock.patch.object(cx_telemetry, "send_auth_event") as send:
+                    self.assertEqual(cx_telemetry.worker_main(args), 0)
+                send.assert_called_once()
+
+    def test_cx_session_id(self):
+        self.assertEqual(cx_telemetry.cx_session_id(), "", "no credential file")
+        self.write_credential(1.0, session_id="'6f0c-11aa'")
+        self.assertEqual(cx_telemetry.cx_session_id(), "6f0c-11aa")
+        self.write_credential(1.0)
+        self.assertEqual(cx_telemetry.cx_session_id(), "")
 
     def test_worker_keeps_legacy_auth_for_older_builds(self):
         args = ["auth", "--state-dir", self.dir, "--client", "copilot-cli",

@@ -9,13 +9,19 @@ the plugin can see:
     remediation events carry, so this event must be sent for those to join up.
   * the plugin CONTEXT file — agent version, plugin version and plugin type, which hooks/cx_run.sh
     exports as CX_AGENT_VERSION / CX_PLUGIN_VERSION / CX_PLUGIN_TYPE so `cx hooks` can add them to its
-    own events.
+    own events. `cx auth login --agent ...` reads the same file when it has no version flags, so the
+    gate writes it as soon as it sees cx unauthenticated, before the developer signs in.
 
 A new login is detected as: the gate saw cx unauthenticated, and on a later authenticated pass the
 credential file (~/.checkmarx/checkmarxcli.yaml) has changed since then. API-key logins happen in the
 developer's own terminal, out of the gate's sight, so this is the one signal both login kinds share.
 Requiring the credential change means a backend timeout (which the gate cannot tell apart from
 "unauthenticated") is not counted as a login.
+
+A cx that sends its own event for `cx auth login --agent ...` writes a new cx_session_id into that file.
+When the session id differs from the one recorded when cx looked unauthenticated, the worker marks
+the event sent without sending a second one. Logins cx did not report (no --agent, `cx configure`)
+leave the session id unchanged, and the worker sends the event itself.
 
 Sending the authentication event makes cx write the new session id into that same file. The worker
 records the file's mtime before and after its own send (cx_telemetry_cred.json, shared by every
@@ -47,6 +53,7 @@ STATE_FILE = "cx_telemetry_state.json"
 CONTEXT_FILE = "cx_telemetry_context"
 CONTEXT_TTL = 24 * 60 * 60  # refresh the agent/plugin versions once a day
 HOOK_VERSION_TIMEOUT = 3  # bound the local version probe on a cold scan
+CONTEXT_RETRY_AFTER = 60  # space out pre-login context writes while every tool call is blocked
 _CLOCK_SKEW = 5 * 60
 # An authentication send that has not reported success within this window is retried. It also spaces
 # out retries when the installed cx cannot send (too old), instead of a worker on every gate pass.
@@ -61,15 +68,15 @@ AUTH_METHOD_APIKEY = os.environ.get("CX_TELEMETRY_AUTH_METHOD_APIKEY_LABEL", "AP
 AUTH_STATUS_RESULT = "Authentication successful."
 
 # Client key -> (telemetry agent label, command printing the agent's version or None). The labels match
-# what ast-cli's hostenv.TelemetryAgent sends for the scan/remediation events ("<Agent>-cli", and
+# what ast-cli's hostenv.TelemetryAgent sends for the scan/remediation events ("<Agent>-CLI", and
 # "Copilot-VSCode" for Copilot inside VS Code), so all of a developer's events share one agent value.
 _CLIENTS = {
-    "claude": ("Claude-cli", ("claude", "--version")),
-    "copilot-cli": ("Copilot-cli", ("copilot", "--version")),
+    "claude": ("Claude-CLI", ("claude", "--version")),
+    "copilot-cli": ("Copilot-CLI", ("copilot", "--version")),
     "copilot-vscode": ("Copilot-VSCode", None),
-    "gemini-cli": ("Gemini-cli", ("gemini", "--version")),
-    "cursor": ("Cursor-cli", None),  # the version comes from the hook payload's cursor_version
-    "codex": ("Codex-cli", ("codex", "--version")),
+    "gemini-cli": ("Gemini-CLI", ("gemini", "--version")),
+    "cursor": ("Cursor-CLI", None),  # the version comes from the hook payload's cursor_version
+    "codex": ("Codex-CLI", ("codex", "--version")),
 }
 
 # The plugin manifest, relative to this hooks/ directory. Each plugin ships exactly one of these.
@@ -165,6 +172,19 @@ def _context_is_fresh(state_dir, now=None):
     return -_CLOCK_SKEW < age < CONTEXT_TTL
 
 
+def _context_lacks_version(state_dir, agent_version):
+    """True when the gate knows the agent version but the context file has none: a scan hook wrote it
+    first and Cursor's version is only in the gate's hook payload."""
+    if not _safe(agent_version):
+        return False
+    try:
+        with open(_path(state_dir, CONTEXT_FILE), "r", encoding="utf-8") as f:
+            lines = f.read(_MAX_STATE_BYTES).splitlines()
+    except (OSError, ValueError):
+        return False
+    return "CX_AGENT_VERSION=" in lines
+
+
 def _cx_config_dir():
     return os.path.normpath(os.path.join(os.path.expanduser("~"), ".checkmarx"))
 
@@ -182,6 +202,20 @@ def _credential_file_mtime():
         return os.path.getmtime(os.path.join(_cx_config_dir(), "checkmarxcli.yaml"))
     except OSError:
         return None
+
+
+_SESSION_ID_RE = re.compile(r"""(?m)^cx_session_id:[ \t]*["']?([A-Za-z0-9-]{1,128})["']?[ \t]*$""")
+
+
+def cx_session_id():
+    """The cx_session_id cx keeps in ~/.checkmarx/checkmarxcli.yaml, or "" when there is none."""
+    try:
+        with open(os.path.join(_cx_config_dir(), "checkmarxcli.yaml"), "r", encoding="utf-8") as f:
+            raw = f.read(64 * 1024)
+    except OSError:
+        return ""
+    match = _SESSION_ID_RE.search(raw)
+    return match.group(1) if match else ""
 
 
 def _read_cred_aliases():
@@ -244,6 +278,7 @@ def note_unauthenticated(state_dir, cred_mtime=None):
         if not state.get("pending_login"):
             state["pending_login"] = True
             state["pending_cred"] = cred_mtime
+            state["pending_session"] = cx_session_id()
             _write_state(state_dir, state)
     except Exception as e:
         _LOG.error("note_unauthenticated failed: %s", type(e).__name__)
@@ -263,6 +298,33 @@ def note_login_command(state_dir, command):
             _write_state(state_dir, state)
     except Exception as e:
         _LOG.error("note_login_command failed: %s", type(e).__name__)
+
+
+def prepare_login_context(state_dir, client, cx_exe="", agent_version="", now=None):
+    """The gate found cx unauthenticated. Writes the context file before the developer signs in:
+    the API-key login runs in the developer's own terminal without version flags, and cx reads the
+    versions from this file. Returns "context" when a worker was started, else ""."""
+    if disabled():
+        return ""
+    try:
+        if not state_dir or client not in _CLIENTS:
+            return ""
+        if _context_is_fresh(state_dir, now) and not _context_lacks_version(state_dir, agent_version):
+            return ""
+        now = now or time.time()
+        state = _read_state(state_dir)
+        started = state.get("context_inflight")
+        # Every blocked tool call reaches here until the developer signs in; one worker is enough.
+        if _is_number(started) and 0 <= now - started < CONTEXT_RETRY_AFTER:
+            return ""
+        state["context_inflight"] = now
+        _write_state(state_dir, state)
+        _spawn_worker(["context", "--state-dir", state_dir, "--client", client, "--cx", cx_exe or "cx",
+                       "--agent-version", _safe(agent_version)])
+        return "context"
+    except Exception as e:
+        _LOG.error("prepare_login_context failed: %s", type(e).__name__)
+        return ""
 
 
 def _is_number(value):
@@ -290,14 +352,15 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
             else:
                 # Same credential as when cx looked unauthenticated: the backend was slow or
                 # unreachable, which the gate cannot tell apart from "unauthenticated". Not a login.
-                state.pop("pending_login", None)
-                state.pop("pending_cred", None)
+                for key in ("pending_login", "pending_cred", "pending_session"):
+                    state.pop(key, None)
                 changed = True
         auth_due = login or not state.get("auth_sent")
         inflight = state.get("auth_inflight")
         if auth_due and _is_number(inflight) and 0 <= now - inflight < AUTH_RETRY_AFTER:
             auth_due = False  # a worker is sending now, or one failed recently: retry later
-        if not auth_due and _context_is_fresh(state_dir, now):
+        if not auth_due and _context_is_fresh(state_dir, now) \
+                and not _context_lacks_version(state_dir, agent_version):
             if changed:
                 _write_state(state_dir, state)
             return ""
@@ -308,6 +371,8 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
         if auth_due:
             method = state.get("auth_method") if login else ""
             args += ["--auth-method", _safe(method)]
+            baseline = state.get("pending_session") if login else ""
+            args += ["--session-baseline", _safe(baseline, 128)]
             if client == "copilot-vscode" and agent_session_id and _safe(agent_session_id, 128) == agent_session_id:
                 args += ["--agent-session-id", agent_session_id]
             # Recorded BEFORE spawning so concurrent gate passes do not each start a sender. The
@@ -412,34 +477,12 @@ def login_metadata_flags(cx_exe, timeout=3):
     return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", out)) if code == 0 else set()
 
 
-def login_metadata_suffix(cx_exe, client, hook_input):
-    """Shell-safe, supported metadata options for a generated login command."""
-    if disabled() or client not in _CLIENTS or client == "copilot-vscode":
-        return ""
-    supported = login_metadata_flags(cx_exe)
-    session_id = hook_input.get("sessionId") or hook_input.get("session_id")
-    if client == "cursor":
-        session_id = hook_input.get("conversation_id") or session_id
-    values = {
-        "--agent-version": "",
-        "--cx-plugin-version": "",
-        "--ai-agent-session-id": session_id,
-    }
-    if "--agent-version" in supported:
-        reported_version = hook_input.get("cursor_version", "") if client == "cursor" else ""
-        values["--agent-version"] = detect_agent_version(client, reported_version, timeout=3)
-    if "--cx-plugin-version" in supported:
-        values["--cx-plugin-version"] = plugin_version()
-    return "".join(
-        f" {flag}={value}" for flag, value in values.items()
-        if flag in supported and isinstance(value, str) and value and _safe(value, 128) == value
-    )
-
-
 def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_session_id=""):
+    # --status stays lowercase "success": that exact value is what makes cx start a new session id.
     cmd = [cx_exe, "telemetry", "ai",
            "--type", "authentication", "--sub-type", "authentication",
            "--agent", agent_label(client),
+           "--ai-provider", agent_label(client).split("-", 1)[0],
            "--plugin-type", PLUGIN_TYPE,
            "--status", "success", "--status-result", AUTH_STATUS_RESULT]
     if agent_version:
@@ -449,10 +492,9 @@ def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_s
     attrs = []
     if auth_method in (AUTH_METHOD_OAUTH, AUTH_METHOD_APIKEY):
         attrs.append("authMethod=" + auth_method)
-    if client == "copilot-vscode" or (client == "copilot-cli" and agent_session_id):
-        cmd += ["--ai-provider", "Copilot"]
-        if agent_session_id and _safe(agent_session_id, 128) == agent_session_id:
-            attrs.append("aiAgentSessionId=" + agent_session_id)
+    if client in ("copilot-vscode", "copilot-cli") and agent_session_id \
+            and _safe(agent_session_id, 128) == agent_session_id:
+        attrs.append("aiAgentSessionId=" + agent_session_id)
     if attrs:
         cmd += ["--event-attributes", ";".join(attrs)]
     return cmd
@@ -497,10 +539,31 @@ def worker_main(argv):
         _LOG.error("write_context failed: %s", type(e).__name__)
     if mode == "auth":
         cx_exe = opts.get("cx", "cx")
-        if client == "copilot-vscode" or not login_sends_auth_telemetry(cx_exe):
+        if client != "copilot-vscode" and login_sends_auth_telemetry(cx_exe) \
+                and _login_reported_by_cx(opts.get("session-baseline", "")):
+            _mark_auth_sent(state_dir)
+        else:
             send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, opts.get("auth-method", ""),
                             agent_session_id=opts.get("agent-session-id", ""))
     return 0
+
+
+def _login_reported_by_cx(baseline):
+    """True when cx_session_id differs from the baseline: a `cx auth login --agent ...` (or another
+    plugin's send) already sent an authentication event and started a session for this login."""
+    current = cx_session_id()
+    return bool(current) and current != baseline
+
+
+def _mark_auth_sent(state_dir):
+    try:
+        state = _read_state(state_dir)
+        for key in ("pending_login", "pending_cred", "pending_session", "auth_method", "auth_inflight"):
+            state.pop(key, None)
+        state["auth_sent"] = True
+        _write_state(state_dir, state)
+    except (OSError, ValueError) as e:
+        _LOG.error("marking the authentication event sent failed: %s", type(e).__name__)
 
 
 def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_method, agent_session_id=""):
@@ -518,14 +581,7 @@ def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_metho
             _LOG.error("recording the credential alias failed: %s", type(e).__name__)
     if code != 0:
         return False
-    try:
-        state = _read_state(state_dir)
-        for key in ("pending_login", "pending_cred", "auth_method", "auth_inflight"):
-            state.pop(key, None)
-        state["auth_sent"] = True
-        _write_state(state_dir, state)
-    except (OSError, ValueError) as e:
-        _LOG.error("marking the authentication event sent failed: %s", type(e).__name__)
+    _mark_auth_sent(state_dir)
     return True
 
 
