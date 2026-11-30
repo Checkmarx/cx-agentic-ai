@@ -680,8 +680,7 @@ _API_KEY_RECOVERY_BULLET = (
 
 
 _LOGIN_METADATA_GUIDANCE = (
-    "\nFor cx auth login, use the setup skill to add the known agent version, plugin version, "
-    "and current agent session ID through the optional login flags. Keep the supplied --agent value."
+    "\nFor browser sign-in, use the generated command and preserve any supplied metadata flags."
 )
 
 
@@ -696,13 +695,13 @@ def _api_key_recovery_bullet():
     return _API_KEY_RECOVERY_BULLET
 
 
-def _oauth_recovery_command(base, tenant):
+def _oauth_recovery_command(base, tenant, metadata_suffix=""):
     args = "auth login --base-auth-uri {0} --tenant {1} --agent={2}".format(
         base, tenant, _telemetry_agent_label().lower())
-    return _cx_recovery_command_str(args)
+    return _cx_recovery_command_str(args + metadata_suffix)
 
 
-def _oauth_recovery_bullet(cfg, history=None):
+def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
     """The 'Browser sign-in (OAuth)' bullet for an auth-recovery deny context, in precedence order:
 
       1. the admin config supplied a VALIDATED base-auth-uri AND tenant → embed the real values and
@@ -716,10 +715,14 @@ def _oauth_recovery_bullet(cfg, history=None):
     `history=None` (the production call) loads the confirmed pairs LAZILY — only once the admin branch
     has not short-circuited — so admin-over-history precedence lives exactly once, as branch order;
     tests inject explicit lists."""
+    metadata_suffix = (
+        cx_telemetry.oauth_login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
+        if cx_telemetry is not None and hook_input is not None else ""
+    )
     base = cfg.get("cx_base_auth_uri")
     tenant = cfg.get("cx_tenant")
     if base and tenant:
-        cmd = _oauth_recovery_command(base, tenant)
+        cmd = _oauth_recovery_command(base, tenant, metadata_suffix)
         return _OAUTH_BULLET_LEAD + (
             "The --base-auth-uri and --tenant "
             "below were PRECONFIGURED BY YOUR ADMINISTRATOR (the plugin's "
@@ -732,9 +735,12 @@ def _oauth_recovery_bullet(cfg, history=None):
         pairs = "".join(
             "\n    [{0}] {1} @ {2}\n        {3}".format(
                 i + 1, t, b,
-                _oauth_recovery_command(b, t))
+                _oauth_recovery_command(b, t, metadata_suffix))
             for i, (b, t) in enumerate(history))
         _log("login_history", action="offered", count=len(history))
+        if metadata_suffix:
+            pairs += ("\nFor a custom environment, replace only <url> and <tenant> in this command:\n    "
+                      + _oauth_recovery_command("<url>", "<tenant>", metadata_suffix))
         return _OAUTH_BULLET_LEAD + (
             "The environment(s) below were used in an EARLIER `cx auth login` "
             "from this machine and are offered as a shortcut, NOT as verified history — the plugin "
@@ -748,7 +754,7 @@ def _oauth_recovery_bullet(cfg, history=None):
             "URL/tenant per the cx-cli-setup skill's oauth.md Question 2 (free-text form) — NEVER "
             "guess or default values that are not listed. Ready-to-run command for each:" + pairs
         )
-    cmd = _oauth_recovery_command("<url>", "<tenant>")
+    cmd = _oauth_recovery_command("<url>", "<tenant>", metadata_suffix)
     return _OAUTH_BULLET_LEAD + (
         "Only AFTER OAuth is chosen, ask for the "
         "URL/tenant — NEVER guess or default the --base-auth-uri or --tenant values (e.g. do not try "
@@ -1702,7 +1708,7 @@ def cx_check():
                 "assume OAuth and do not ask for a URL/tenant before this choice is made. There are two "
                 "ways to authenticate, and they differ in who runs them:\n"
                 + _api_key_recovery_bullet()
-                + "\n" + _oauth_recovery_bullet(_load_admin_config())
+                + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
                 + _LOGIN_METADATA_GUIDANCE
                 + "\n  It blocks until the developer finishes (~5 min) — run it with a long timeout or "
                 "in the background.\n"
@@ -1790,7 +1796,7 @@ def cx_check():
                 "ASK THE DEVELOPER WHICH METHOD FIRST — do not assume OAuth and do not ask for a "
                 "URL/tenant before this choice is made.\n"
                 + _api_key_recovery_bullet()
-                + "\n" + _oauth_recovery_bullet(_load_admin_config())
+                + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
                 + _LOGIN_METADATA_GUIDANCE
                 + "\nOnly `cx auth …` / `cx configure …` commands run until the scanner is authenticated."
             ),

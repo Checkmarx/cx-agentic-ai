@@ -61,7 +61,10 @@ The auth deny message **embeds the resolved recovery command with cx's absolute 
 store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on Windows — while cx
 isn't yet on PATH). Use the path and connection flags from the deny message. Include `--agent=gemini-cli` once:
 
-Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+Use the recovery command supplied by the plugin. For a custom environment, replace only
+the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
+and metadata flags, and use the stdout redirection shown for your shell. The plugin
+includes the metadata flags that the installed cx supports.
 
 **Unix / macOS / Linux** (`run_shell_command`):
 ```bash
@@ -123,6 +126,5 @@ macOS/Linux) and exclude it from backups and version control.
 
 When credentials expired and the developer originally used browser sign-in, re-run the **same**
 `cx auth login --base-auth-uri <URL> --tenant <tenant> --agent=gemini-cli` command (stdout
-discarded; never capture the token). If the gate displays a recovery command, use its resolved
-cx path and connection flags. Include `--agent=gemini-cli` once. No MCP action
+discarded; never capture the token). If the gate displays a recovery command, use its resolved cx path and preserve the supplied flags. No MCP action
 is needed — the bundled remediation MCP re-reads the credential from cx config on its next call.

@@ -87,9 +87,77 @@ class CopiesTest(unittest.TestCase):
                 want = json.loads(_read(os.path.join(_ROOT, *_PLUGINS[name][1])).decode("utf-8-sig"))["version"]
                 self.assertEqual(_load(name).plugin_version(), want)
 
+    def test_every_agent_templates_supported_oauth_metadata_before_the_shell_runs(self):
+        hosts = {
+            "claude": ("claude-cli", {"session_id": "current-session"}),
+            "copilot": ("copilot-cli", {"sessionId": "current-session"}),
+            "gemini": ("gemini-cli", {"session_id": "current-session"}),
+            "cursor": ("cursor-cli", {"conversation_id": "current-session", "cursor_version": "2.4.1"}),
+            "codex": ("codex-cli", {"session_id": "current-session"}),
+        }
+        help_text = "      --agent-version string\n      --cx-plugin-version string\n      --ai-agent-session-id string"
+        with tempfile.TemporaryDirectory() as state, mock.patch.dict(
+            os.environ, {"CX_LOG_DIR": state, "CX_TELEMETRY_DISABLE": "0", "CX_ASSISTANT": ""},
+        ):
+            for name in _SHIPPED:
+                label, payload = hosts[name]
+                telemetry = _load(name)
+                spec = importlib.util.spec_from_file_location(
+                    "oauth_gate_" + name, os.path.join(_hooks(name), "cx_check.py")
+                )
+                gate = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(gate)
+                with (
+                    self.subTest(agent=name),
+                    mock.patch.object(gate, "cx_telemetry", telemetry),
+                    mock.patch.object(gate, "_cx_exe", return_value="cx"),
+                    mock.patch.object(telemetry, "_run", return_value=(0, help_text)) as probe,
+                    mock.patch.object(telemetry, "detect_agent_version", return_value="2.4.1") as version,
+                    mock.patch.object(telemetry, "plugin_version", return_value="1.0.5"),
+                ):
+                    for config, history, expected_environment in (
+                        ({"cx_base_auth_uri": "https://example.test", "cx_tenant": "dev"}, [],
+                         "--base-auth-uri https://example.test --tenant dev"),
+                        ({}, [("https://example.test", "dev")], "--base-auth-uri <url> --tenant <tenant>"),
+                        ({}, [], "--base-auth-uri <url> --tenant <tenant>"),
+                    ):
+                        options = gate._oauth_recovery_bullet(config, history=history, hook_input=payload)
+                        commands = [line for line in options.splitlines() if "auth login --base-auth-uri" in line]
+                        self.assertTrue(commands)
+                        self.assertIn(expected_environment, options)
+                        for command in commands:
+                            self.assertIn(f"--agent={label}", command)
+                            self.assertIn("--agent-version=2.4.1", command)
+                            self.assertIn("--cx-plugin-version=1.0.5", command)
+                            self.assertIn("--ai-agent-session-id=current-session", command)
+                    self.assertEqual(probe.call_args_list, [
+                        mock.call(("cx", "auth", "login", "--help"), timeout=3),
+                    ] * 3)
+                    self.assertEqual(version.call_args.args[1], payload.get("cursor_version", ""))
+
 
 @unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
 class HelpersTest(unittest.TestCase):
+    def test_oauth_metadata_omits_unsupported_and_unsafe_values(self):
+        with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
+            cx_telemetry, "_run", return_value=(0, "      --ai-agent-session-id string\n"),
+        ):
+            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+                "cx", "copilot-cli", {"sessionId": "unsafe;session"},
+            ), "")
+            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+                "cx", "copilot-cli", {"sessionId": "safe-session"},
+            ), " --ai-agent-session-id=safe-session")
+            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+                "cx", "copilot-vscode", {"sessionId": "safe-session"},
+            ), "")
+        with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
+            cx_telemetry, "_run", return_value=(0, "Browser sign-in"),
+        ):
+            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+                "cx", "copilot-cli", {"sessionId": "safe-session"},
+            ), "")
+
     def test_agent_labels_match_ast_cli(self):
         expected = {"claude": "Claude-cli", "copilot-cli": "Copilot-cli", "copilot-vscode": "Copilot-VSCode",
                     "gemini-cli": "Gemini-cli", "cursor": "Cursor-cli", "codex": "Codex-cli", "nope": ""}

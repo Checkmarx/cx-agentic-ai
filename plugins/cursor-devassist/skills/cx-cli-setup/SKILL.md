@@ -151,7 +151,7 @@ own terminal:
 cx auth login --apikey <your-api-key> --agent=cursor-cli
 ```
 
-For browser and API-key login from an agent session, check that `cx auth login --help` lists the optional metadata flags. When supported, pass the running client version with `--agent-version`, the installed plugin manifest version with `--cx-plugin-version`, and the actual session ID with `--ai-agent-session-id` when the runtime exposes it. Omit unknown values. Include the same flags in the command the developer runs in their terminal.
+For API-key login from an agent session, check that `cx auth login --help` lists the optional metadata flags. When supported, pass the running client version with `--agent-version`, the installed plugin manifest version with `--cx-plugin-version`, and the actual session ID with `--ai-agent-session-id` when the runtime exposes it. Omit unknown values. Include the same flags in the command the developer runs in their terminal.
 
 
 Use this fallback only after confirming that the installed CLI lacks API-key sign-in. A global
