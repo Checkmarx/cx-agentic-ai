@@ -243,13 +243,11 @@ simply deny again citing the ones left undecided.
 
 ### Step 4 — Re-scan (mandatory)
 
-After a hook-triggered edit succeeds, run the verification rescan below once against the saved file. Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
+Verification is the re-scan below. The hook retry only unblocks the write; it is not the check:
 
-Verify the fix with a single re-scan of the saved manifest.
-
-- **If Step 3 was triggered by a hook-blocked `write_file` / `replace`**, retry that exact tool call once.
-  After the write succeeds,
-  re-scan the saved manifest as shown below.
+- **If Step 3 was triggered by a hook-blocked `write_file` / `replace`**, re-scan the manifest as
+  below, including a malicious package. That re-scan validates the package. Then retry that exact tool
+  call once so the gate can accept the write. The hook retry is not the check.
 - **If Step 3 was triggered by an on-demand scan (Flow 1)**, the fix itself is a gated write, so the
   hook scans that write the first time; there is no separate write to retry. Re-scan the manifest as
   below, including a malicious package.
@@ -257,33 +255,6 @@ Verify the fix with a single re-scan of the saved manifest.
 Then re-run the Flow 1 Step 2 command (`scan oss-realtime -s`) on the same manifest, for vulnerable
 and malicious packages. **Do not skip this step** — it verifies remediation worked; it is not optional
 "proactive scanning".
-
-#### Verify a fix from a realtime hook
-
-Use the original findings from the trusted hook output for the batch you attempted to fix.
-Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
-Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the CLI removes verified findings from the file. Keep those findings out of later attempts.
-For this scanner, each entry uses these fields:
-
-~~~text
-{"packageName": "<original package>", "cve": "<original CVE>"}
-~~~
-
-For a malicious package use `malicious: true` in place of `cve` and include the original
-`packageVersion` when known. Preserve the proxy settings from the ordinary OSS re-scan.
-A package the scanner does not classify remains pending.
-Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
-
-Run this command once after the gated edit succeeds.
-In PowerShell, invoke the quoted executable path with `&`.
-
-~~~text
-"<absolute-cx-path>" scan oss-realtime -s "<absolute-source-path>" --agent Gemini-cli --verify-fix "<context-path>"
-~~~
-
-The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 The scan reads the WHOLE manifest, so it also reports vulnerable packages you never touched.
 **Remediate only the findings that belong to the packages you changed in Step 3** — everything else is
@@ -380,7 +351,9 @@ the same as silent.
   skill's action to take or to offer as a choice.
 - Apply every fix only with the gated file-write tool (`WriteFile` / `write_file` / `replace`) on the
   manifest — never an install or lockfile command; those escape the hook and cannot be verified.
-  Besides the read-only `cx scan` / `cx auth validate` checks above, use the verification rescan above and the documented `cx ignore-vulnerability` command in the suppression step. The suppression rule for malicious packages still applies.
+  Besides the read-only `cx scan` / `cx auth validate` checks above, the only shell command this flow
+  may run is the documented `cx ignore-vulnerability` command in "Suppression" (never for a malicious
+  package).
 - Only modify the dependency entries corresponding to the identified findings.
 - Insert clear `TODO` comments where a finding cannot be safely auto-remediated.
 - Remediation must be deterministic, auditable, and fully automated.

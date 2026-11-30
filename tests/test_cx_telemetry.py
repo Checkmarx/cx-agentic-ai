@@ -134,6 +134,16 @@ class CopiesTest(unittest.TestCase):
                         mock.call(("cx", "auth", "login", "--help"), timeout=3),
                     ] * 3)
                     self.assertEqual(version.call_args.args[1], payload.get("cursor_version", ""))
+                    if name != "copilot":
+                        probe.return_value = (0, "sends authentication telemetry\n" + help_text)
+                        api_key = gate._api_key_recovery_bullet(payload)
+                        self.assertIn(f"auth login --apikey <your-api-key> --agent={label}", api_key)
+                        self.assertIn("--agent-version=2.4.1", api_key)
+                        self.assertIn("--cx-plugin-version=1.0.5", api_key)
+                        self.assertIn("--ai-agent-session-id=current-session", api_key)
+                        probe.return_value = (0, "Browser sign-in")
+                        self.assertNotIn("auth login --apikey", gate._api_key_recovery_bullet(payload))
+
 
 
 @unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
@@ -142,19 +152,19 @@ class HelpersTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
             cx_telemetry, "_run", return_value=(0, "      --ai-agent-session-id string\n"),
         ):
-            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+            self.assertEqual(cx_telemetry.login_metadata_suffix(
                 "cx", "copilot-cli", {"sessionId": "unsafe;session"},
             ), "")
-            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+            self.assertEqual(cx_telemetry.login_metadata_suffix(
                 "cx", "copilot-cli", {"sessionId": "safe-session"},
             ), " --ai-agent-session-id=safe-session")
-            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+            self.assertEqual(cx_telemetry.login_metadata_suffix(
                 "cx", "copilot-vscode", {"sessionId": "safe-session"},
             ), "")
         with mock.patch.dict(os.environ, {"CX_TELEMETRY_DISABLE": "0"}), mock.patch.object(
             cx_telemetry, "_run", return_value=(0, "Browser sign-in"),
         ):
-            self.assertEqual(cx_telemetry.oauth_login_metadata_suffix(
+            self.assertEqual(cx_telemetry.login_metadata_suffix(
                 "cx", "copilot-cli", {"sessionId": "safe-session"},
             ), "")
 

@@ -235,14 +235,11 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
+Verification is the re-scan command in this step. The hook retry only unblocks the write; it is not the check:
 
-Verify the fix with a single re-scan of the saved manifest.
-
-- **If Step 3 was triggered by a hook-blocked `Write`/`Edit`/`MultiEdit`**, retry that exact tool call once.
-  After the write succeeds, run the command in **Verify a fix from a realtime hook**.
-  Use the ordinary command below for the fallback or on-demand path.
+- **If Step 3 was triggered by a hook-blocked `Write`/`Edit`/`MultiEdit`**, validate by re-scanning
+  with the same command as Flow 1, including a malicious package, then retry that exact tool call once
+  so the gate can accept the write. The hook retry is not the check:
 
   ```bash
   # Unix (macOS/Linux):
@@ -255,33 +252,6 @@ Verify the fix with a single re-scan of the saved manifest.
 - **If Step 3 was triggered by an on-demand scan (Flow 1)**, applying the fix is itself a gated `Edit`
   call to the manifest, so the hook scans that write the first time. There is no separate write to
   retry. Still run the re-scan command above; that re-scan validates the package.
-
-#### Verify a fix from a realtime hook
-
-Use the original findings from the trusted hook output for the batch you attempted to fix.
-Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
-Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the CLI removes verified findings from the file. Keep those findings out of later attempts.
-For this scanner, each entry uses these fields:
-
-~~~text
-{"packageName": "<original package>", "cve": "<original CVE>"}
-~~~
-
-For a malicious package use `malicious: true` in place of `cve` and include the original
-`packageVersion` when known. Preserve the proxy settings from the ordinary OSS re-scan.
-A package the scanner does not classify remains pending.
-Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
-
-Run this command once after the gated edit succeeds.
-In PowerShell, invoke the quoted executable path with `&`.
-
-~~~text
-"<absolute-cx-path>" scan oss-realtime -s "<absolute-source-path>" --agent Claude-cli --verify-fix "<context-path>"
-~~~
-
-The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 If the gated write is denied again, a package that's still reported gets one more
 `packageRemediation` call (back to Step 2) for that package only; a version you moved to with its own
@@ -361,8 +331,9 @@ the same as silent.
   unresolved; only a human acknowledgment in Checkmarx Dev Assist accepts one, and that is not this
   skill's action to take or to offer as a choice.
 - Apply every fix only with `Edit`, `Write`, or `MultiEdit` on the manifest — never an install or
-  lockfile command; those escape the gate and cannot be verified. Use only the documented rescan,
-  and `cx ignore-vulnerability` command in the suppression step. The suppression rule for malicious packages still applies.
+  lockfile command; those escape the gate and cannot be verified. The only shell command this flow may
+  run is the documented `cx ignore-vulnerability` command in "Suppression" (never for a malicious
+  package).
 - Only modify the dependency entries corresponding to the identified findings.
 - Insert clear `TODO` comments where a finding cannot be safely auto-remediated.
 - Remediation must be deterministic, auditable, and fully automated.

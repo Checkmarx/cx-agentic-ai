@@ -56,31 +56,40 @@ discarded (see the security note).
 login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx auth login` exits 127
 (`command not found`). The auth deny message **embeds the resolved recovery command with cx's absolute
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
-Windows — while cx isn't yet on PATH). Use the supplied login command.
+Windows — while cx isn't yet on PATH).
 
 The deny message renders that command **for each shell already**, with the detected one first — copy
 its matching line verbatim. If you are composing it yourself, use the form for **your** shell (full
 table in `references/shells.md`); the three differences are the `&` call operator, the path separator,
 and the null device:
-Use the recovery command supplied by the plugin. For a custom environment, replace only
-the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
-and metadata flags, and use the stdout redirection shown for your shell. The plugin
-includes the metadata flags that the installed cx supports.
+When the auth gate supplied a recovery command, keep its resolved executable, agent label,
+and metadata flags. For a custom environment, fill in the confirmed URL and tenant.
+
+For a direct browser sign-in with no recovery command, use the resolved cx executable and the
+confirmed URL and tenant. Build the login command with `--agent=cursor-cli`. Run
+`cx auth login --help` with that executable and include every supported flag with an available value:
+
+- `--agent-version` from the current Cursor CLI version exposed by the runtime.
+- `--cx-plugin-version` from the installed plugin's manifest version.
+- `--ai-agent-session-id` from the current agent session when exposed by the runtime.
+
+Replace the metadata placeholders with actual values, and omit any flag with no available value
+or no CLI support. Keep the stdout redirection at the end of the command.
 
 
 ```bash
 # bash / sh (macOS, Linux, Git Bash) — forward slashes, /dev/null
-"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli 1>/dev/null
+"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>/dev/null
 ```
 
 ```powershell
 # PowerShell (Cursor's default shell on Windows) — & call operator REQUIRED, $null
-& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli 1>$null
+& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>$null
 ```
 
 ```bat
 :: cmd.exe — backslashes, NUL
-"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli 1>NUL
+"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" auth login --base-auth-uri <URL> --tenant <tenant> --agent=cursor-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>NUL
 ```
 
 Without the `&`, PowerShell treats the quoted path as a plain string and **prints it instead of
