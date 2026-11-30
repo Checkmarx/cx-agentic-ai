@@ -1088,11 +1088,6 @@ _API_KEY_RECOVERY_BULLET = (
 )
 
 
-_LOGIN_METADATA_GUIDANCE = (
-    "\nFor browser sign-in, use the generated command and preserve any supplied metadata flags."
-)
-
-
 def _api_key_recovery_bullet(client):
     if (client in (_TELEMETRY_CLIENT, "copilot-vscode") and cx_telemetry is not None
             and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3)):
@@ -1109,19 +1104,18 @@ def _auth_recovery_options(hook_input):
     client = _telemetry_client(hook_input)
     return (
         _api_key_recovery_bullet(client) + "\n"
-        + _oauth_recovery_bullet(_load_admin_config(), client=client, hook_input=hook_input)
-        + _LOGIN_METADATA_GUIDANCE
+        + _oauth_recovery_bullet(_load_admin_config(), client=client)
     )
 
 
-def _oauth_recovery_command(base, tenant, client, metadata_suffix=""):
+def _oauth_recovery_command(base, tenant, client):
     args = "auth login --base-auth-uri {0} --tenant {1}".format(base, tenant)
     if client == _TELEMETRY_CLIENT:
         args += " --agent=" + _TELEMETRY_CLIENT
-    return _cx_recovery_command_str(args + metadata_suffix)
+    return _cx_recovery_command_str(args)
 
 
-def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_input=None):
+def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT):
     """The 'Browser sign-in (OAuth)' bullet for an auth-recovery deny context, in precedence order:
 
       1. the admin config supplied a VALIDATED base-auth-uri AND tenant → embed the real values and
@@ -1135,14 +1129,10 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_
     `history=None` (the production call) loads the confirmed pairs LAZILY — only once the admin branch
     has not short-circuited. Tests inject explicit lists (including `[]` so a developer machine with
     real history cannot flake the placeholder-branch assertion)."""
-    metadata_suffix = (
-        cx_telemetry.login_metadata_suffix(_cx_exe(), client, hook_input)
-        if cx_telemetry is not None and hook_input is not None else ""
-    )
     base = cfg.get("cx_base_auth_uri")
     tenant = cfg.get("cx_tenant")
     if base and tenant:
-        cmd = _oauth_recovery_command(base, tenant, client, metadata_suffix)
+        cmd = _oauth_recovery_command(base, tenant, client)
         return _OAUTH_BULLET_LEAD + (
             "The --base-auth-uri and --tenant "
             "below were PRECONFIGURED (cx-onboarding.properties: the plugin's bundled "
@@ -1155,12 +1145,9 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_
         pairs = "".join(
             "\n    [{0}] {1} @ {2}\n        {3}".format(
                 i + 1, t, b,
-                _oauth_recovery_command(b, t, client, metadata_suffix))
+                _oauth_recovery_command(b, t, client))
             for i, (b, t) in enumerate(history))
         _log("login_history", action="offered", count=len(history))
-        if metadata_suffix:
-            pairs += ("\nFor a custom environment, replace only <url> and <tenant> in this command:\n    "
-                      + _oauth_recovery_command("<url>", "<tenant>", client, metadata_suffix))
         return _OAUTH_BULLET_LEAD + (
             "The environment(s) below were used in an EARLIER `cx auth login` "
             "from this machine and are offered as a shortcut, NOT as verified history -- the plugin "
@@ -1174,7 +1161,7 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_
             "URL/tenant per the cx-cli-setup skill's oauth.md Question 2 (free-text form) -- NEVER "
             "guess or default values that are not listed. Ready-to-run command for each:" + pairs
         )
-    cmd = _oauth_recovery_command("<url>", "<tenant>", client, metadata_suffix)
+    cmd = _oauth_recovery_command("<url>", "<tenant>", client)
     return _OAUTH_BULLET_LEAD + (
         "Only AFTER OAuth is chosen, ask for the "
         "URL/tenant -- NEVER guess or default the --base-auth-uri or --tenant values (e.g. do not try "
@@ -2286,6 +2273,8 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
+        if _telemetry_client(hook_input) == _TELEMETRY_CLIENT:
+            _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the

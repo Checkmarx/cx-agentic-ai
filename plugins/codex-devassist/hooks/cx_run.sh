@@ -106,7 +106,22 @@ esac
 # hooks/cx_telemetry.py writes the file in this plugin's state dir — the same dir cx_check.py uses —
 # with values restricted to [A-Za-z0-9._+-]. It is PARSED here, never sourced, and only the three known
 # keys are exported. A missing or unreadable file exports nothing; telemetry just lacks those fields.
-_CXRUN_STATE_DIR="${CX_LOG_DIR:-${HOME:-}/.checkmarx/agent-logs/codex}"
+# A scan can run before the readiness gate's detached worker writes the file, so the first scan hook
+# writes it itself, with a bounded local version probe.
+_CXRUN_HOME="${HOME:-}"
+if [ "$_CX_WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
+    _CXRUN_HOME="$USERPROFILE"
+fi
+_CXRUN_STATE_DIR="${CX_LOG_DIR:-$_CXRUN_HOME/.checkmarx/agent-logs/codex}"
+if [ "$_CXRUN_SCAN" = 1 ] && [ -n "$CX_RESOLVED" ] && [ "${CX_TELEMETRY_DISABLE:-}" != 1 ] \
+    && [ ! -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
+    for _cxrun_py in python3 python "py -3"; do
+        command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+        # shellcheck disable=SC2086
+        $_cxrun_py "$_CXRUN_DIR/cx_telemetry.py" hook-context --client codex \
+            --state-dir "$_CXRUN_STATE_DIR" >/dev/null 2>&1 </dev/null && break
+    done
+fi
 if [ -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
     while IFS='=' read -r _cxrun_key _cxrun_val; do
         case "$_cxrun_key" in
