@@ -223,10 +223,14 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 3 — Verify
 
-For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
+**Required after every saved fix.** After a hook-triggered fix is written, immediately run the
+verification rescan with `--verify-fix` against the saved file. Wait for its result before
+replying or writing the remediation summary. An accepted write confirms that the hook allowed
+it. Only the rescan can confirm that the original finding cleared.
 
-Verify the fix with a single re-scan of the saved file.
+For an on-demand fix, run the ordinary CLI rescan. If an older CLI rejects `--verify-fix`
+before starting, run the ordinary rescan once. If verification cannot complete, report the
+finding as unverified with the reason.
 
 - **If Step 2 was triggered by a hook-blocked `create`/`edit`**, retry that exact tool call once.
   After the write succeeds, run the command in **Verify a fix from a realtime hook**.
@@ -282,6 +286,9 @@ when the tool returns no safe change — do not keep looping. At that point:
   question.
 
 ### Step 4 — Output Remediation Summary
+
+Use the completed rescan to determine which findings are fixed. If a saved fix could not
+be verified, report it as **Unresolved** and state why verification could not complete.
 
 Always finish with this report, even if you asked the user a question, the file is new, or the retry passed. Show it in the chat as markdown, not inside a code block. One bullet per item, then a blank line and the final status. Do not print the braces. Pick one result and one final status. Ignored must include why you ignored it. Unresolved must include why it was not fixed. A bullet without that reason is incomplete. Scan lines are 0-based; the line in this report is that number plus 1.
 
