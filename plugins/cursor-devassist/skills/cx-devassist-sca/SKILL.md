@@ -256,8 +256,8 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For findings from a realtime hook, use the verification helper below as this step's re-scan
-after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
+For a hook-triggered fix, retry the gated write and run the helper below once against the saved file.
+Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
 
 After the edit succeeds, run the same `cx scan oss-realtime -s "<manifest-path>"` command as Flow 1 (same shell form and
 canonical path), for vulnerable and malicious packages. That re-scan validates each package. A package
@@ -270,7 +270,7 @@ not skip this command.
   `StrReplace`/`Write` call to the manifest, so the hook scans that write the first time. The re-scan
   command above is still required to validate the package.
 
-#### Report realtime hook verification
+#### Verify a fix from a realtime hook
 
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
@@ -298,8 +298,9 @@ python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --c
 ~~~
 
 The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use that output for the remediation summary. If the helper is
-unavailable before the scan starts, run the ordinary re-scan once and report its result.
+existing CLI telemetry command. Use the rescan result for the remediation summary.
+Report remaining or inconclusive findings as such. If the helper is unavailable before the scan
+starts, run the ordinary re-scan once and report its result.
 If the helper reports a telemetry failure, use the scan result it already printed.
 
 If the re-scan still reports the package, or the retry is denied, classify what remains against the
@@ -340,6 +341,8 @@ Always finish with this report, even if you asked the user a question, the file 
 Then continue the user's original task. Do not include that sentence in the report, and do not ask what to do next.
 
 ### Suppression — the only ignore rule
+
+On Windows, write the scanner's finding JSON to a UTF-8 temporary file and pass it as `--data "@<path-to-file>"`. Preserve the telemetry options.
 
 For each standalone ignore command below, append `--optional-flags "aiProvider=Cursor;agent=Cursor-cli"`. If the agent runtime exposes the current conversation's session ID, append `;aiAgentSessionId=<actual session ID>` inside the same quoted value. Omit the pair when the session ID is unavailable. Run any ignore command supplied by a Checkmarx hook verbatim.
 
@@ -384,12 +387,12 @@ every inner `"` yourself. Use the form for **your** shell (full explanation in
 
 ```powershell
 # PowerShell — & call operator, double-quote the whole value, double each inner "
-& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type sca --data "{""key"":""value""}"
+& "$env:LOCALAPPDATA\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type sca --data "@<temp-file>"
 ```
 
 ```bat
 :: cmd.exe — double-quote the whole value and double each inner "
-"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type sca --data "{""key"":""value""}"
+"%LOCALAPPDATA%\Checkmarx\cx\cx.exe" ignore-vulnerability --scan-type sca --data "@<temp-file>"
 ```
 
 **Suppressing more than one package? Run one `ignore-vulnerability` command per package, each as its

@@ -223,14 +223,14 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 3 — Verify
 
-For findings from a realtime hook, use the verification helper below as this step's re-scan
-after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
+For a hook-triggered fix, retry the gated write and run the helper below once against the saved file.
+Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
 
 Verify the fix with a single re-scan of the saved file.
 
 - **If Step 2 was triggered by a hook-blocked `create`/`edit`**, retry that exact tool call once.
-  After the write succeeds,
-  run the re-scan shown below using the canonical CLI path.
+  After the write succeeds, run the helper in **Verify a fix from a realtime hook**.
+  Use the ordinary command below for the fallback or on-demand path.
 
   ```bash
   # Unix (macOS/Linux):
@@ -244,7 +244,7 @@ Verify the fix with a single re-scan of the saved file.
   call, so the hook scans that write the first time. There is no separate write to retry. Still run the
   re-scan command above; that re-scan validates the finding.
 
-#### Report realtime hook verification
+#### Verify a fix from a realtime hook
 
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
@@ -253,7 +253,7 @@ the helper removes verified findings from the file. Keep those findings out of l
 For this scanner, each entry uses these fields:
 
 ~~~text
-{"title": "<original query title>", "vulnerabilityId": "<original SimilarityID>"}
+{"title": "<original query title>", "similarityId": "<original SimilarityID>"}
 ~~~
 
 Include the original severity in `severity` when known. The context can also carry the actual
@@ -269,8 +269,9 @@ python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --c
 ~~~
 
 The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use that output for the remediation summary. If the helper is
-unavailable before the scan starts, run the ordinary re-scan once and report its result.
+existing CLI telemetry command. Use the rescan result for the remediation summary.
+Report remaining or inconclusive findings as such. If the helper is unavailable before the scan
+starts, run the ordinary re-scan once and report its result.
 If the helper reports a telemetry failure, use the scan result it already printed.
 
 The re-scan reads the WHOLE file, so it also reports findings you never touched. Those are
@@ -300,6 +301,8 @@ Always finish with this report, even if you asked the user a question, the file 
 Then continue the user's original task. Do not include that sentence in the report, and do not ask what to do next.
 
 ### Suppression — the only ignore rule
+
+On Windows, write the scanner's finding JSON to a UTF-8 temporary file and pass it as `--data "@<path-to-file>"`. Preserve the telemetry options.
 
 For each standalone ignore command below, append `--optional-flags "aiProvider=Copilot;agent=Copilot-cli"`. Use `agent=Copilot-VSCode` when running inside the VS Code Copilot integration. If the agent runtime exposes the current conversation's session ID, append `;aiAgentSessionId=<actual session ID>` inside the same quoted value. Omit the pair when the session ID is unavailable. Run any ignore command supplied by a Checkmarx hook verbatim.
 
@@ -342,7 +345,7 @@ command looking ready-made alone. Otherwise:
 # Unix (macOS/Linux):
 "$HOME/.checkmarx/bin/cx" ignore-vulnerability --scan-type iac --data '{"Title":"Missing User Instruction","SimilarityID":"7540e8c3..."}'
 # Windows (Git Bash):
-"$LOCALAPPDATA/Checkmarx/cx/cx.exe" ignore-vulnerability --scan-type iac --data '{"Title":"Missing User Instruction","SimilarityID":"7540e8c3..."}'
+"$LOCALAPPDATA/Checkmarx/cx/cx.exe" ignore-vulnerability --scan-type iac --data "@<temp-file>"
 ```
 
 Run one command per finding. After every ignore in the batch succeeds, retry the blocked write once

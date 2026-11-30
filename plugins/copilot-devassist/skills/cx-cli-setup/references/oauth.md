@@ -51,6 +51,8 @@ login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx 
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
 Windows — while cx isn't yet on PATH). Take that exact cx invocation and append the two login flags:
 
+Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+
 **Bash tool (GitHub Copilot CLI (copilot-agent) / macOS / Linux):**
 ```bash
 # Use the resolved cx path from the deny message (bare `cx` works only once it is on PATH):
