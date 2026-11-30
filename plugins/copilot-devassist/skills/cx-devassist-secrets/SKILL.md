@@ -219,16 +219,48 @@ Handle every finding in the batch (fix it, or confirm it is already ignored) bef
 
 ### Step 4 — Verify
 
-For a finding from a realtime hook in Copilot CLI or VS Code Copilot chat, run the re-scan on the same file or manifest after the edit succeeds, using `--agent=copilot-cli` and a quoted `--verify-finding` value for each original finding you attempted to fix. In VS Code Copilot chat, use `--agent=copilot-vscode`. Use the original finding `Title`. Keep the secret value out of all arguments. Omit `--ignored-file-path` so suppression cannot make a finding appear resolved. Use `--optional-flags` to pass metadata you have from the original hook finding or session. Include the actual `aiAgentSessionId`, original `vulnerabilityId` and original `problemSeverity` when available, for example `--optional-flags "aiAgentSessionId=<session>;vulnerabilityId=<original ID>;problemSeverity=High"`. Use the original rule title for a secret finding. If the installed CLI lacks `--verify-finding`, use the normal re-scan below and report the result. A failed re-scan leaves the fix pending.
+For findings from a realtime hook, use the verification helper below as this step's re-scan
+after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
 
-Verification is a re-scan. A hook retry only unblocks the write; it is not the check.
+After the edit succeeds, re-scan the saved file. For on-demand verification, use the existing
+ignore-file setting when applicable.
 
 ```bash
 # Unix (macOS/Linux):
-"$HOME/.checkmarx/bin/cx" scan secrets-realtime -s "<file-path>" --ignored-file-path ".checkmarx/checkmarxIgnoredTempList.json"
+"$HOME/.checkmarx/bin/cx" scan secrets-realtime -s "<file-path>"
 # Windows (Git Bash):
-"$LOCALAPPDATA/Checkmarx/cx/cx.exe" scan secrets-realtime -s "<file-path>" --ignored-file-path ".checkmarx/checkmarxIgnoredTempList.json"
+"$LOCALAPPDATA/Checkmarx/cx/cx.exe" scan secrets-realtime -s "<file-path>"
 ```
+
+#### Report realtime hook verification
+
+Use the original findings from the trusted hook output for the batch you attempted to fix.
+Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
+Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
+the helper removes verified findings from the file. Keep those findings out of later attempts.
+For this scanner, each entry uses these fields:
+
+~~~text
+{"title": "<original rule title>"}
+~~~
+
+Use rule titles only. Keep secret values and source text out of the context and telemetry.
+Include the original severity in `severity` when known. The context can also carry the actual
+`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, `machineUniqueId`, and credential-free
+`repoUrl`. Leave unknown fields out.
+
+Resolve `../../scripts/cx-verify.py` relative to this skill file. Use the plugin's Python launcher
+and the same canonical `cx` and source paths as the ordinary re-scan. Use `Copilot-VSCode` in VS Code Copilot chat.
+Run the helper once after the edit succeeds:
+
+~~~text
+python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --context-file <context-path> --engine secrets --agent Copilot-cli
+~~~
+
+The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
+existing CLI telemetry command. Use that output for the remediation summary. If the helper is
+unavailable before the scan starts, run the ordinary re-scan once and report its result.
+If the helper reports a telemetry failure, use the scan result it already printed.
 
 Also re-scan any other file the Safe Refactor changed.
 
@@ -318,8 +350,7 @@ Then continue the user's original task. Do not ask what to do next.
 - **Never reveal a secret value** in chat, a summary, a log line, a comment, or a command line (an ignore
   payload goes in a temp file passed as `--data @file`).
 - Detect-only mode never edits.
-- Apply every fix only with the gated `edit` or `create` tool. The only shell commands this flow may
-  run are the documented `cx scan secrets-realtime` re-scan and the documented `cx ignore-vulnerability`
-  command.
+- Apply every fix only with the gated `edit` or `create` tool. Use only the documented re-scan, verification helper,
+  and `cx ignore-vulnerability` command in the suppression step.
 - Stop after 3 denied retries for the same finding. At that limit the write stays denied.
 - Insert clear `TODO` comments for unresolved issues, with no secret value in the comment.
