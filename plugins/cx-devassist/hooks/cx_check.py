@@ -679,31 +679,24 @@ _API_KEY_RECOVERY_BULLET = (
 )
 
 
-_LOGIN_METADATA_GUIDANCE = (
-    "\nFor browser sign-in, use the generated command and preserve any supplied metadata flags."
-)
-
-
-def _api_key_recovery_bullet(hook_input=None):
+def _api_key_recovery_bullet():
     if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3):
         args = "auth login --apikey <your-api-key> --agent=" + _telemetry_agent_label().lower()
-        if hook_input is not None:
-            args += cx_telemetry.login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
         return (
             "- API key (ask this first): this CLI supports API-key sign-in. Give the developer "
-            "this command to run in their own terminal. Keep the metadata flags and keep the key out of chat.\n    "
+            "this command to run in their own terminal and keep the key out of chat.\n    "
             + _cx_recovery_command_str(args)
         )
     return _API_KEY_RECOVERY_BULLET
 
 
-def _oauth_recovery_command(base, tenant, metadata_suffix=""):
+def _oauth_recovery_command(base, tenant):
     args = "auth login --base-auth-uri {0} --tenant {1} --agent={2}".format(
         base, tenant, _telemetry_agent_label().lower())
-    return _cx_recovery_command_str(args + metadata_suffix)
+    return _cx_recovery_command_str(args)
 
 
-def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
+def _oauth_recovery_bullet(cfg, history=None):
     """The 'Browser sign-in (OAuth)' bullet for an auth-recovery deny context, in precedence order:
 
       1. the admin config supplied a VALIDATED base-auth-uri AND tenant → embed the real values and
@@ -717,14 +710,10 @@ def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
     `history=None` (the production call) loads the confirmed pairs LAZILY — only once the admin branch
     has not short-circuited — so admin-over-history precedence lives exactly once, as branch order;
     tests inject explicit lists."""
-    metadata_suffix = (
-        cx_telemetry.login_metadata_suffix(_cx_exe(), _TELEMETRY_CLIENT, hook_input)
-        if cx_telemetry is not None and hook_input is not None else ""
-    )
     base = cfg.get("cx_base_auth_uri")
     tenant = cfg.get("cx_tenant")
     if base and tenant:
-        cmd = _oauth_recovery_command(base, tenant, metadata_suffix)
+        cmd = _oauth_recovery_command(base, tenant)
         return _OAUTH_BULLET_LEAD + (
             "The --base-auth-uri and --tenant "
             "below were PRECONFIGURED BY YOUR ADMINISTRATOR (the plugin's "
@@ -737,12 +726,9 @@ def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
         pairs = "".join(
             "\n    [{0}] {1} @ {2}\n        {3}".format(
                 i + 1, t, b,
-                _oauth_recovery_command(b, t, metadata_suffix))
+                _oauth_recovery_command(b, t))
             for i, (b, t) in enumerate(history))
         _log("login_history", action="offered", count=len(history))
-        if metadata_suffix:
-            pairs += ("\nFor a custom environment, replace only <url> and <tenant> in this command:\n    "
-                      + _oauth_recovery_command("<url>", "<tenant>", metadata_suffix))
         return _OAUTH_BULLET_LEAD + (
             "The environment(s) below were used in an EARLIER `cx auth login` "
             "from this machine and are offered as a shortcut, NOT as verified history — the plugin "
@@ -756,7 +742,7 @@ def _oauth_recovery_bullet(cfg, history=None, *, hook_input=None):
             "URL/tenant per the cx-cli-setup skill's oauth.md Question 2 (free-text form) — NEVER "
             "guess or default values that are not listed. Ready-to-run command for each:" + pairs
         )
-    cmd = _oauth_recovery_command("<url>", "<tenant>", metadata_suffix)
+    cmd = _oauth_recovery_command("<url>", "<tenant>")
     return _OAUTH_BULLET_LEAD + (
         "Only AFTER OAuth is chosen, ask for the "
         "URL/tenant — NEVER guess or default the --base-auth-uri or --tenant values (e.g. do not try "
@@ -1669,6 +1655,7 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
+        _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -1709,9 +1696,8 @@ def cx_check():
                 "(/cx-cli-setup) for the guided flow. ASK THE DEVELOPER WHICH METHOD FIRST — do not "
                 "assume OAuth and do not ask for a URL/tenant before this choice is made. There are two "
                 "ways to authenticate, and they differ in who runs them:\n"
-                + _api_key_recovery_bullet(hook_input)
-                + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
-                + _LOGIN_METADATA_GUIDANCE
+                + _api_key_recovery_bullet()
+                + "\n" + _oauth_recovery_bullet(_load_admin_config())
                 + "\n  It blocks until the developer finishes (~5 min) — run it with a long timeout or "
                 "in the background.\n"
                 "Shell commands are NOT blocked — you may run `cx version`, the bootstrap, tests and "
@@ -1797,9 +1783,8 @@ def cx_check():
                 "allow everything UNSCANNED. Re-authenticate via the cx-cli-setup skill (/cx-cli-setup). "
                 "ASK THE DEVELOPER WHICH METHOD FIRST — do not assume OAuth and do not ask for a "
                 "URL/tenant before this choice is made.\n"
-                + _api_key_recovery_bullet(hook_input)
-                + "\n" + _oauth_recovery_bullet(_load_admin_config(), hook_input=hook_input)
-                + _LOGIN_METADATA_GUIDANCE
+                + _api_key_recovery_bullet()
+                + "\n" + _oauth_recovery_bullet(_load_admin_config())
                 + "\nOnly `cx auth …` / `cx configure …` commands run until the scanner is authenticated."
             ),
             reason_code="scanner_passthrough",

@@ -51,31 +51,24 @@ login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx 
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
 Windows — while cx isn't yet on PATH).
 
-When the auth gate supplied a recovery command, keep its resolved executable, agent label,
-and metadata flags. For a custom environment, fill in the confirmed URL and tenant.
+When the auth gate supplied a recovery command, keep its resolved executable and agent
+label. For a custom environment, fill in the confirmed URL and tenant.
 
 For a direct browser sign-in with no recovery command, use the resolved cx executable and the
-confirmed URL and tenant. Build the login command with `--agent=copilot-cli`. Run
-`cx auth login --help` with that executable and include every supported flag with an available value:
-
-- `--agent-version` from the running client (`copilot --version` if needed).
-- `--cx-plugin-version` from the installed plugin's manifest version.
-- `--ai-agent-session-id` from the current agent session when exposed by the runtime.
-
-Replace the metadata placeholders with actual values, and omit any flag with no available value
-or no CLI support. Keep the stdout redirection at the end of the command.
-In terminal Copilot CLI, the login hook can fill missing values from its session payload.
+confirmed URL and tenant. Build the login command with `--agent=copilot-cli` and no other flags;
+cx reads the agent and plugin versions from this plugin. Keep the stdout redirection at the end of
+the command. In terminal Copilot CLI, the login hook adds the session metadata when the command runs.
 
 **Bash tool (GitHub Copilot CLI (copilot-agent) / macOS / Linux):**
 ```bash
 # Use the resolved cx executable path:
-"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>/dev/null
+"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli 1>/dev/null
 ```
 
 **PowerShell tool (Copilot CLI on Windows):**
 ```powershell
 # Use the & call operator (required for paths with spaces) and $null to suppress stdout:
-& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>$null
+& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=copilot-cli 1>$null
 ```
 Replace the example path with the resolved cx executable path.
 The `&` call operator is mandatory in PowerShell when invoking an executable by absolute path.

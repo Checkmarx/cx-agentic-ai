@@ -143,9 +143,8 @@ cx auth login --apikey <your-api-key>
 ```
 
 If preparation is unavailable, terminal Copilot CLI can use CLI-owned telemetry. When `cx auth login --help` documents API-key sign-in, give the developer
-`cx auth login --apikey <your-api-key> --agent=copilot-cli` and append the supported
-`--agent-version`, `--cx-plugin-version`, and `--ai-agent-session-id` flags for values
-known from the running client, installed manifest, and current session. Use Phase 3 to
+`cx auth login --apikey <your-api-key> --agent=copilot-cli` with no other flags; cx reads the
+agent and plugin versions from this plugin. Use Phase 3 to
 validate this command's result. VS Code Copilot follows its existing authentication path.
 
 Use this fallback only after confirming that the installed CLI lacks API-key sign-in. A global
