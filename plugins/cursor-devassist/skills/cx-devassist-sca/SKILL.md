@@ -256,8 +256,8 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For a hook-triggered fix, retry the gated write and run the helper below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
+For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
+Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
 
 After the edit succeeds, run the same `cx scan oss-realtime -s "<manifest-path>"` command as Flow 1 (same shell form and
 canonical path), for vulnerable and malicious packages. That re-scan validates each package. A package
@@ -275,7 +275,7 @@ not skip this command.
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
 Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the helper removes verified findings from the file. Keep those findings out of later attempts.
+the CLI removes verified findings from the file. Keep those findings out of later attempts.
 For this scanner, each entry uses these fields:
 
 ~~~text
@@ -286,22 +286,16 @@ For a malicious package use `malicious: true` in place of `cve` and include the 
 `packageVersion` when known. Preserve the proxy settings from the ordinary OSS re-scan.
 A package the scanner does not classify remains pending.
 Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, `machineUniqueId`, and credential-free
-`repoUrl`. Leave unknown fields out.
+`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
 
-Resolve `../../scripts/cx-verify.py` relative to this skill file. Use the plugin's Python launcher
-and the same canonical `cx` and source paths as the ordinary re-scan.
-Run the helper once after the edit succeeds:
+Run this command once after the gated edit succeeds.
+In PowerShell, invoke the quoted executable path with `&`.
 
 ~~~text
-python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --context-file <context-path> --engine oss --agent Cursor-cli
+"<absolute-cx-path>" scan oss-realtime -s "<absolute-source-path>" --agent Cursor-cli --verify-fix "<context-path>"
 ~~~
 
-The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use the rescan result for the remediation summary.
-Report remaining or inconclusive findings as such. If the helper is unavailable before the scan
-starts, run the ordinary re-scan once and report its result.
-If the helper reports a telemetry failure, use the scan result it already printed.
+The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 If the re-scan still reports the package, or the retry is denied, classify what remains against the
 packages you changed in Step 3:
@@ -426,7 +420,7 @@ that the Checkmarx tool returned no solution and no alternate package for (b).
   report it unresolved; only a human acknowledgment in Checkmarx Dev Assist accepts one, and that is
   not this skill's action to take or to offer as a choice.
 - Apply every fix only with `Write` or `StrReplace` on the manifest — never an install or lockfile
-  command; those escape the gate and cannot be verified. Use only the documented re-scan, verification helper,
+  command; those escape the gate and cannot be verified. Use only the documented rescan,
   and `cx ignore-vulnerability` command in the suppression step. The suppression rule for malicious packages still applies.
 - Only modify the dependency entries corresponding to the identified findings.
 - Insert clear `TODO` comments where a finding cannot be safely auto-remediated.

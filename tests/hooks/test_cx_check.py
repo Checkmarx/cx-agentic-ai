@@ -421,12 +421,14 @@ class TestRecoveryMessaging(unittest.TestCase):
         self.assertEqual(decision, "deny")
         self._assert_oauth_apikey_split(LAST_OUTPUT["additionalContext"])
 
-    def test_supported_cli_recovery_shows_agent_attributed_api_key_login(self):
+    def test_supported_cli_recovery_uses_plain_api_key_login(self):
         self.login_support.return_value = True
         decision, _ = run(write("x"), authed=False)
         self.assertEqual(decision, "deny")
         context = LAST_OUTPUT["additionalContext"]
-        self.assertIn("auth login --apikey <your-api-key> --agent=copilot-cli", context)
+        self.assertIn("auth login --apikey <your-api-key>", context)
+        self.assertNotIn("auth login --apikey <your-api-key> --agent", context)
+        self.assertIn("Path A in /cx-cli-setup", context)
         self.assertNotIn("configure set --prop-name cx_apikey", context)
         self.login_support.assert_called_once()
         self.assertEqual(self.login_support.call_args[1]["timeout"], 3)

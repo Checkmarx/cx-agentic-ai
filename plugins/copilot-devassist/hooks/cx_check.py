@@ -2,8 +2,9 @@
 before any gated file write runs. Fail-closed: if cx is missing, unrunnable, or below the
 minimum version, writes to scannable files are BLOCKED — even offline. The only escape from
 the block is running the plugin's own bundled bootstrap. Shell commands are not gated; a
-non-blocking observer records OAuth URL/tenant pairs for later re-auth."""
+non-blocking hook remembers OAuth environments and attaches available login metadata."""
 
+import hashlib
 import json
 import os
 import re
@@ -1088,18 +1089,19 @@ _API_KEY_RECOVERY_BULLET = (
 
 
 _LOGIN_METADATA_GUIDANCE = (
-    "\nFor cx auth login, use the setup skill to add the known agent version, plugin version, "
+    "\nFor browser sign-in, use the setup skill to add the known agent version, plugin version, "
     "and current agent session ID through the optional login flags. Keep the supplied --agent value."
 )
 
 
 def _api_key_recovery_bullet(client):
-    if (client == _TELEMETRY_CLIENT and cx_telemetry is not None
+    if (client in (_TELEMETRY_CLIENT, "copilot-vscode") and cx_telemetry is not None
             and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3)):
         return (
-            "- API key (ask this first): this CLI supports API-key sign-in. Give the developer "
-            "this command to run in their own terminal. Keep the key out of chat.\n    "
-            + _cx_recovery_command_str("auth login --apikey <your-api-key> --agent=" + _TELEMETRY_CLIENT)
+            "- API key (ask this first): follow Path A in /cx-cli-setup to prepare "
+            "the login in this conversation. Give the developer this command to run in their "
+            "own terminal and keep the key out of chat.\n    "
+            + _cx_recovery_command_str("auth login --apikey <your-api-key>")
         )
     return _API_KEY_RECOVERY_BULLET
 
@@ -1743,24 +1745,40 @@ def _posix_ancestor_exes():
 
 
 _copilot_parent = None
+_copilot_parent_executable = ""
 
 
 def _nearest_copilot_parent():
     """"vscode-runtime", "copilot-cli" or "none": the nearest Copilot ancestor process (rule 4). Cached
     for the process; any failure means "none" (the terminal behaviour). NEVER raises."""
-    global _copilot_parent
+    global _copilot_parent, _copilot_parent_executable
     if _copilot_parent is None:
         _copilot_parent = "none"
+        _copilot_parent_executable = ""
         try:
             exes = _windows_ancestor_exes() if os.name == "nt" else _posix_ancestor_exes()
             for exe in exes:
                 kind = _copilot_parent_kind(exe)
                 if kind:
                     _copilot_parent = kind
+                    _copilot_parent_executable = exe
                     break
         except Exception:
             _copilot_parent = "none"
     return _copilot_parent
+
+
+def _on_authenticated_gate_pass(hook_input):
+    client = _telemetry_client(hook_input)
+    session_id = hook_input.get("sessionId") or hook_input.get("session_id")
+    if _read_manual_api_key_attempt(client, session_id) is not None:
+        return
+    metadata = {}
+    if client == "copilot-vscode":
+        metadata["agent_session_id"] = session_id
+        if _nearest_copilot_parent() == "vscode-runtime":
+            metadata["agent_executable"] = _copilot_parent_executable
+    _telemetry("on_gate_pass", client, _cx_exe(), cred_mtime=_credential_mtime(), **metadata)
 
 
 def _plugin_root_host():
@@ -2396,8 +2414,7 @@ def cx_check():
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
     # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
     # and cheap — one small read and one stat on the steady-state path.
-    _telemetry("on_gate_pass", _telemetry_client(hook_input), _cx_exe(),
-               cred_mtime=_credential_mtime())
+    _on_authenticated_gate_pass(hook_input)
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 
 
@@ -2487,15 +2504,230 @@ def _is_observable_login_command(hook_input):
     return _observable_login_command(hook_input) is not None
 
 
+_OAUTH_LOGIN_PREFIX = re.compile(
+    r"""^[ \t]*(?P<call>&[ \t]+)?(?P<exe>"[^"]+"|'[^']+'|[^ \t"']+)[ \t]+auth[ \t]+login(?=[ \t]|$)"""
+)
+_OAUTH_METADATA_FLAGS = ("--agent-version", "--cx-plugin-version", "--ai-agent-session-id")
+_OAUTH_LOGIN_OPTION = re.compile(
+    r"""(?P<name>--[a-z-]+)(?:=|[ \t]+)(?:"(?P<double>[^"]+)"|'(?P<single>[^']+)'|(?P<bare>[^ \t"']+))(?=[ \t]|$)"""
+)
+
+
+def _oauth_login_arguments(hook_input):
+    """Recognize the plugin's direct OAuth command and retain its original shell syntax."""
+    command = _bash_command(hook_input)
+    if not command or "\r" in command or "\n" in command:
+        return None
+    prefix = _OAUTH_LOGIN_PREFIX.match(command)
+    if prefix is None:
+        return None
+    powershell = _tool_name(hook_input).lower() == "powershell" or bool(prefix["call"])
+    sink = r"(?:\$null|NUL)" if powershell else r"/dev/null"
+    redirect = re.search(r"[ \t]+1?>[ \t]*" + sink + r"[ \t]*$", command, re.IGNORECASE)
+    end = redirect.start() if redirect else len(command.rstrip())
+    if re.search(r"[;&|`$<>]", command[prefix.start("exe"):end]):
+        return None
+
+    options = {}
+    remaining = command[prefix.end():end].strip()
+    while remaining:
+        option = _OAUTH_LOGIN_OPTION.match(remaining)
+        if option is None:
+            return None
+        name = option["name"]
+        if name in options or name not in (
+            "--base-auth-uri", "--base-uri", "--tenant", "--agent", *_OAUTH_METADATA_FLAGS,
+        ):
+            return None
+        options[name] = option["double"] or option["single"] or option["bare"]
+        remaining = remaining[option.end():].strip()
+    bases = [options[key] for key in ("--base-auth-uri", "--base-uri") if key in options]
+    if (options.get("--agent", "").lower() != _TELEMETRY_CLIENT or not bases
+            or not all(_valid_base_uri(base) for base in bases) or not _valid_tenant(options.get("--tenant"))):
+        return None
+
+    exe = prefix["exe"].strip("\"'")
+    if exe.lower() in ("cx", "cx.exe"):
+        exe = shutil.which(exe)
+    if not exe or not os.path.isabs(exe):
+        return None
+    expected = _cx_exe()
+    if not os.path.isabs(expected):
+        expected = shutil.which(expected)
+    if not expected or _normalize_path(exe) != _normalize_path(expected):
+        return None
+    return expected, command[:end], command[end:], options
+
+
+def _oauth_login_metadata_update(hook_input):
+    """Return a Copilot argument update without changing the normal permission decision."""
+    if cx_telemetry is None or cx_telemetry.disabled() or not _is_copilot_cli_input(hook_input):
+        return None
+    parsed = _oauth_login_arguments(hook_input)
+    if parsed is None or _telemetry_client(hook_input) != _TELEMETRY_CLIENT:
+        return None
+    exe, command, suffix, options = parsed
+    missing = set(_OAUTH_METADATA_FLAGS).difference(options)
+    if not missing:
+        return None
+    missing.intersection_update(_login_metadata_flags(exe))
+    if not missing:
+        return None
+
+    metadata = {
+        "--agent-version": cx_telemetry.detect_agent_version(_TELEMETRY_CLIENT, timeout=3)
+        if "--agent-version" in missing else "",
+        "--cx-plugin-version": cx_telemetry.plugin_version() if "--cx-plugin-version" in missing else "",
+        "--ai-agent-session-id": hook_input.get("sessionId"),
+    }
+    additions = [
+        f" {flag} {value}" for flag, value in metadata.items()
+        if flag in missing and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._+:-]{1,128}", value)
+    ]
+    if additions:
+        return {**_tool_input(hook_input), "command": command + "".join(additions) + suffix}
+    return None
+
+
+def _login_metadata_flags(exe):
+    """Only add options advertised by the executable that will perform the login."""
+    try:
+        result = subprocess.run(
+            [exe, "auth", "login", "--help"], stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=3, text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", result.stdout))
+
+
+_MANUAL_API_KEY_MODES = ("prepare-api-key-auth", "confirm-api-key-auth")
+_MANUAL_API_KEY_TTL = 30 * 60
+_MANUAL_API_KEY_CONTEXT_RE = re.compile(
+    r"""^[ \t]*sh[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t"']+))"""
+    r"""[ \t]+(prepare-api-key-auth|confirm-api-key-auth)[ \t]*$"""
+)
+
+
+def _manual_api_key_shell_update(hook_input):
+    command = _bash_command(hook_input)
+    match = _MANUAL_API_KEY_CONTEXT_RE.fullmatch(command)
+    if match is None:
+        return None
+    path = next(part for part in match.groups()[:3] if part is not None)
+    script = os.path.join(os.path.dirname(__file__), "cx_record_login.sh")
+    if not os.path.isabs(path) or _normalize_path(path) != _normalize_path(script):
+        return None
+    session_id = hook_input.get("sessionId") or hook_input.get("session_id")
+    client = _telemetry_client(hook_input)
+    if not _manual_api_key_attempt_path(client, session_id):
+        return None
+    return {**_tool_input(hook_input), "command": command.rstrip() + f" {client} {session_id}"}
+
+
+def _manual_api_key_attempt_path(client, session_id):
+    if (client not in ("copilot-cli", "copilot-vscode") or not isinstance(session_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", session_id)):
+        return None
+    digest = hashlib.sha256(f"{client}:{session_id}".encode("ascii")).hexdigest()
+    return _state_path(f"cx_api_key_pending_{digest}.json")
+
+
+def _read_manual_api_key_attempt(client, session_id):
+    path = _manual_api_key_attempt_path(client, session_id)
+    if not path or cx_telemetry is None or cx_telemetry.disabled():
+        return None
+    try:
+        with open(path, encoding="utf-8") as file:
+            attempt = json.loads(file.read(1024))
+        created = attempt.get("created")
+        if _is_number(created) and 0 <= time.time() - created < _MANUAL_API_KEY_TTL:
+            return attempt
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _manual_api_key_auth(mode, client, session_id):
+    path = _manual_api_key_attempt_path(client, session_id)
+    enabled = path and cx_telemetry is not None and not cx_telemetry.disabled()
+    if mode == "prepare-api-key-auth":
+        if enabled:
+            if _read_manual_api_key_attempt(client, session_id) is None:
+                try:
+                    # Expired records cannot claim a current login. Clean them up on the next setup.
+                    with os.scandir(_AGENT_LOG_DIR) as entries:
+                        for entry in entries:
+                            if re.fullmatch(r"cx_api_key_(?:pending_[a-f0-9]{64}\.json|reported_[a-f0-9]{64})", entry.name):
+                                try:
+                                    if time.time() - entry.stat(follow_symlinks=False).st_mtime > 24 * 60 * 60:
+                                        os.unlink(entry.path)
+                                except OSError:
+                                    pass
+                    cx_telemetry._write_atomic(path, json.dumps({
+                        "created": time.time(), "credential_mtime": _credential_mtime(),
+                    }))
+                except (OSError, ValueError):
+                    enabled = False
+        print("API-key login context prepared." if enabled else "API-key telemetry context unavailable.")
+        return 0
+
+    # The provider sends authentication only after validation with the newly stored credential.
+    attempt = _read_manual_api_key_attempt(client, session_id) if enabled else None
+    current = _credential_mtime()
+    if not _auth_validate_probe():
+        print("Checkmarx authentication could not be validated.")
+        return 1
+    print("Checkmarx authentication verified.")
+    if attempt is None or current is None or current == attempt.get("credential_mtime"):
+        return 0
+
+    claim_id = hashlib.sha256(repr(current).encode("ascii")).hexdigest()
+    claim = _state_path(f"cx_api_key_reported_{claim_id}")
+    try:
+        with open(claim, "x", encoding="utf-8"):
+            pass
+    except OSError:
+        return 0
+
+    sent = False
+    try:
+        # The credential generation is the deduplication key across Copilot conversations.
+        executable = ""
+        if client == "copilot-vscode" and _nearest_copilot_parent() == "vscode-runtime":
+            executable = _copilot_parent_executable
+        version = cx_telemetry.detect_agent_version(client, timeout=3, executable=executable)
+        sent = cx_telemetry.send_auth_event(
+            _AGENT_LOG_DIR, client, _cx_exe(), version, cx_telemetry.plugin_version(),
+            cx_telemetry.AUTH_METHOD_APIKEY, agent_session_id=session_id,
+        )
+    except Exception as exc:
+        _log("telemetry", result="error", reason_code=type(exc).__name__)
+    finally:
+        try:
+            os.unlink(path if sent else claim)
+        except OSError:
+            pass
+    if not sent:
+        print("API-key login telemetry could not be sent. Confirmation can be retried.")
+    return 0
+
+
 def cx_record_login():
-    """OBSERVER-ONLY mode, invoked as `cx_check.py record-login` by hooks/cx_record_login.sh.
-    Notes the URL/tenant of a `cx auth login` so a later logged-out session can offer it instead of
-    re-asking the developer from scratch. Cannot block: never calls _deny, and main() forces exit 0."""
+    """Remember the login environment and attach metadata to recognized Copilot OAuth commands."""
     hook_input = _read_hook_input()
     command = _observable_login_command(hook_input)
     if command:
         _record_login_attempt(command)
         _telemetry("note_login_command", command)
+    modified_args = _manual_api_key_shell_update(hook_input)
+    if modified_args is None:
+        modified_args = _oauth_login_metadata_update(hook_input)
+    if modified_args is not None:
+        print(json.dumps({"modifiedArgs": modified_args}))
 
 
 def main():
@@ -2513,7 +2745,12 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "seed-user-config":
         sys.exit(0)
 
-    # OBSERVER mode: record-login must NEVER block a tool call, whatever happens inside it.
+    if len(sys.argv) > 1 and sys.argv[1] in _MANUAL_API_KEY_MODES:
+        values = sys.argv[2:]
+        client, session_id = values if len(values) == 2 else ("", "")
+        sys.exit(_manual_api_key_auth(sys.argv[1], client, session_id))
+
+    # Login bookkeeping and telemetry metadata must never block the shell command.
     if len(sys.argv) > 1 and sys.argv[1] == "record-login":
         try:
             cx_record_login()

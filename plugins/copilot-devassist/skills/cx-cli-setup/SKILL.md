@@ -120,17 +120,18 @@ key → Path A** (below); **Browser sign-in → Path B** (`references/oauth.md`)
 
 ### Path A — API key
 
+Before showing the login command, resolve `../../hooks/cx_record_login.sh` relative to this skill
+to its absolute path. Run `sh "<absolute-hook-path>" prepare-api-key-auth` inside this Copilot
+conversation. The shell hook supplies the current session context. This preparation uses no API key.
+
 If the recovery message provides an API-key sign-in command, use it. Otherwise run
 `auth login --help` with the resolved `cx` executable before giving the developer a command.
 When the login help documents API-key sign-in, give the developer this command to run in their
 own terminal:
 
 ```bash
-cx auth login --apikey <your-api-key> --agent=copilot-cli
+cx auth login --apikey <your-api-key>
 ```
-
-For browser and API-key login from an agent session, check that `cx auth login --help` lists the optional metadata flags. When supported, pass the running client version with `--agent-version`, the installed plugin manifest version with `--cx-plugin-version`, and the actual session ID with `--ai-agent-session-id` when the runtime exposes it. Omit unknown values. Include the same flags in the command the developer runs in their terminal.
-
 
 Use this fallback only after confirming that the installed CLI lacks API-key sign-in. A global
 `--apikey` flag alone does not indicate support:
@@ -142,7 +143,10 @@ cx configure set --prop-name cx_apikey --prop-value <your-api-key>
 Give the instructions and the applicable command in one message. Tell the developer to go to
 **Settings → Identity and Access Management → API Keys → Create Key** in Checkmarx One, copy the
 key shown once, and replace `<your-api-key>` in their own terminal. Keep the key out of chat.
-Wait for confirmation, then continue to Phase 3. The key supplies the server URL, auth URL, and
+Wait for the developer to confirm that the terminal login succeeded. Then run
+`sh "<absolute-hook-path>" confirm-api-key-auth` in the same Copilot conversation. Use its
+validation result for Phase 3. If the helper itself is unavailable, use the regular validation
+in Phase 3. The key supplies the server URL, auth URL, and
 tenant. If the CLI stores credentials in `~/.checkmarx/checkmarxcli.yaml` (Windows:
 `%USERPROFILE%\.checkmarx\checkmarxcli.yaml`), restrict access to that file.
 [Create an API key](https://docs.checkmarx.com/en/34965-188712-creating-api-keys.html)
@@ -202,7 +206,7 @@ developer originally used, then route: **API key →** generate a new key and fo
 | Command | Purpose |
 |---|---|
 | `cx version` | Verify CLI is installed |
-| `cx auth login --apikey <key> --agent=copilot-cli` | Path A: API-key sign-in on supported builds |
+| `cx auth login --apikey <key>` | Path A: API-key sign-in on supported builds |
 | `cx configure set --prop-name cx_apikey --prop-value <key>` | Path A: API-key setup on older builds |
 | `cx auth login --base-auth-uri <URL> --tenant <tenant> --agent=copilot-cli` | Path B: browser sign-in on supported builds |
 | `cx auth logout` | Revoke the current refresh token and clear stored credentials |
