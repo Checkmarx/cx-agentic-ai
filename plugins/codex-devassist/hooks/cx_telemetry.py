@@ -412,8 +412,8 @@ def login_metadata_flags(cx_exe, timeout=3):
     return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", out)) if code == 0 else set()
 
 
-def oauth_login_metadata_suffix(cx_exe, client, hook_input):
-    """Shell-safe, supported metadata options for a generated browser login command."""
+def login_metadata_suffix(cx_exe, client, hook_input):
+    """Shell-safe, supported metadata options for a generated login command."""
     if disabled() or client not in _CLIENTS or client == "copilot-vscode":
         return ""
     supported = login_metadata_flags(cx_exe)

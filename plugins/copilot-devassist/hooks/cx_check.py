@@ -1136,7 +1136,7 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_
     has not short-circuited. Tests inject explicit lists (including `[]` so a developer machine with
     real history cannot flake the placeholder-branch assertion)."""
     metadata_suffix = (
-        cx_telemetry.oauth_login_metadata_suffix(_cx_exe(), client, hook_input)
+        cx_telemetry.login_metadata_suffix(_cx_exe(), client, hook_input)
         if cx_telemetry is not None and hook_input is not None else ""
     )
     base = cfg.get("cx_base_auth_uri")
@@ -2531,7 +2531,7 @@ def _oauth_login_arguments(hook_input):
     sink = r"(?:\$null|NUL)" if powershell else r"/dev/null"
     redirect = re.search(r"[ \t]+1?>[ \t]*" + sink + r"[ \t]*$", command, re.IGNORECASE)
     end = redirect.start() if redirect else len(command.rstrip())
-    if re.search(r"[;&|`$<>]", command[prefix.start("exe"):end]):
+    if re.search(r"[;&|`$<>]", command[prefix.end():end]):
         return None
 
     options = {}
@@ -2552,7 +2552,22 @@ def _oauth_login_arguments(hook_input):
             or not all(_valid_base_uri(base) for base in bases) or not _valid_tenant(options.get("--tenant"))):
         return None
 
-    exe = prefix["exe"].strip("\"'")
+    executable = prefix["exe"]
+    exe = executable.strip("\"'")
+    # Recognize only the canonical variable paths used in direct login commands.
+    shell_path = exe.replace("\\", "/") if not executable.startswith("'") else exe
+    if powershell and shell_path.lower() == "$env:localappdata/checkmarx/cx/cx.exe":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            return None
+        exe = os.path.join(local_app_data, "Checkmarx", "cx", "cx.exe")
+    elif not powershell and shell_path == "$HOME/.checkmarx/bin/cx":
+        home = os.environ.get("HOME")
+        if not home:
+            return None
+        exe = os.path.join(home, ".checkmarx", "bin", "cx")
+    elif re.search(r"[;&|`$<>]", exe):
+        return None
     if exe.lower() in ("cx", "cx.exe"):
         exe = shutil.which(exe)
     if not exe or not os.path.isabs(exe):
@@ -2584,7 +2599,7 @@ def _oauth_login_metadata_update(hook_input):
         "--agent-version": cx_telemetry.detect_agent_version(_TELEMETRY_CLIENT, timeout=3)
         if "--agent-version" in missing else "",
         "--cx-plugin-version": cx_telemetry.plugin_version() if "--cx-plugin-version" in missing else "",
-        "--ai-agent-session-id": hook_input.get("sessionId"),
+        "--ai-agent-session-id": hook_input.get("sessionId") or hook_input.get("session_id"),
     }
     additions = [
         f" {flag} {value}" for flag, value in metadata.items()

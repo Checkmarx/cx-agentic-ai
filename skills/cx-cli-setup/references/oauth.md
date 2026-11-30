@@ -59,23 +59,32 @@ discarded (see the security note).
 session `cx` is **not on PATH**, so a **bare** `cx auth login` exits 127 (`command not found`).
 The auth deny message **embeds the resolved recovery command with cx's absolute path** (the canonical
 store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on Windows — while cx
-isn't yet on PATH). Use the path and connection flags from the deny message. Include `--agent=gemini-cli` once:
+isn't yet on PATH).
 
-Use the recovery command supplied by the plugin. For a custom environment, replace only
-the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
-and metadata flags, and use the stdout redirection shown for your shell. The plugin
-includes the metadata flags that the installed cx supports.
+When the auth gate supplied a recovery command, keep its resolved executable, agent label,
+and metadata flags. For a custom environment, fill in the confirmed URL and tenant.
+
+For a direct browser sign-in with no recovery command, use the resolved cx executable and the
+confirmed URL and tenant. Build the login command with `--agent=gemini-cli`. Run
+`cx auth login --help` with that executable and include every supported flag with an available value:
+
+- `--agent-version` from the running client (`gemini --version` if needed).
+- `--cx-plugin-version` from the installed plugin's manifest version.
+- `--ai-agent-session-id` from the current agent session when exposed by the runtime.
+
+Replace the metadata placeholders with actual values, and omit any flag with no available value
+or no CLI support. Keep the stdout redirection at the end of the command.
 
 **Unix / macOS / Linux** (`run_shell_command`):
 ```bash
-"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=gemini-cli 1>/dev/null
+"$HOME/.checkmarx/bin/cx" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=gemini-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>/dev/null
 ```
 
 **Windows** (`run_shell_command` — Gemini CLI runs via PowerShell):
 ```powershell
-& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=gemini-cli 1>$null
+& "C:/Users/<you>/AppData/Local/Checkmarx/cx/cx.exe" auth login --base-auth-uri <your Checkmarx One URL> --tenant <tenant> --agent=gemini-cli --agent-version=<agent-version> --cx-plugin-version=<plugin-version> --ai-agent-session-id=<session-id> 1>$null
 ```
-Replace the path above with the resolved cx path shown in the gate's deny message.
+Replace the example path with the resolved cx executable path.
 On Windows the `&` call operator is mandatory when invoking an executable by absolute path.
 Use `1>$null` (not `1>/dev/null`) to suppress the live token on PowerShell.
 
