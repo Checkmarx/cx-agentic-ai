@@ -219,8 +219,14 @@ Handle every finding in the batch (fix it, or confirm it is already ignored) bef
 
 ### Step 4 — Verify
 
-For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
+**Required after every saved fix.** After a hook-triggered fix is written, immediately run the
+verification rescan with `--verify-fix` against the saved file. Wait for its result before
+replying or writing the remediation summary. An accepted write confirms that the hook allowed
+it. Only the rescan can confirm that the original finding cleared.
+
+For an on-demand fix, run the ordinary CLI rescan. If an older CLI rejects `--verify-fix`
+before starting, run the ordinary rescan once. If verification cannot complete, report the
+finding as unverified with the reason.
 
 For on-demand verification or the plain-scan fallback, use this command after the edit.
 For on-demand scans, keep the existing ignore-file setting when applicable.
@@ -320,6 +326,9 @@ were ignored and why — the user's own words for (a), the file and line you rea
 scanner already marked it Ignore for (c). Do not include the secret value.
 
 ### Step 5 — Output Remediation Summary
+
+Use the completed rescan to determine which findings are fixed. If a saved fix could not
+be verified, report it as **Unresolved** and state why verification could not complete.
 
 Always finish with this report. Show it in the chat as markdown, not inside a code block. One bullet
 per finding, then a blank line and the final status. Do not print a secret value. Do not print braces.
