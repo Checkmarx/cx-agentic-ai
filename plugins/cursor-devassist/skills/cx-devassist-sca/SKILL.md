@@ -256,18 +256,51 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
-For a finding from a realtime hook in this CLI agent, run the re-scan on the same file or manifest after the edit succeeds, using `--agent=cursor-cli` and a quoted `--verify-finding` value for each original finding you attempted to fix. Use `package-name@CVE`, or `package-name@malicious` for a malicious package. Omit `--ignored-file-path` so suppression cannot make a finding appear resolved. Use `--optional-flags` to pass metadata you have from the original hook finding or session. Include the actual `aiAgentSessionId`, original `vulnerabilityId` and original `problemSeverity` when available, for example `--optional-flags "aiAgentSessionId=<session>;vulnerabilityId=<original ID>;problemSeverity=High"`. Use the original rule title for a secret finding. If the installed CLI lacks `--verify-finding`, use the normal re-scan below and report the result. A failed re-scan leaves the fix pending.
+For findings from a realtime hook, use the verification helper below as this step's re-scan
+after the gated edit succeeds. For an on-demand scan, use the ordinary command in this step.
 
-Run the same `cx scan oss-realtime -s "<manifest-path>"` command as Flow 1 (same shell form and
+After the edit succeeds, run the same `cx scan oss-realtime -s "<manifest-path>"` command as Flow 1 (same shell form and
 canonical path), for vulnerable and malicious packages. That re-scan validates each package. A package
 is fixed only when the re-scan no longer reports it. Do not treat the hook retry as the check, and do
 not skip this command.
 
 - **If Step 3 was triggered by a hook-blocked `Write`/`StrReplace`**, retry that exact tool call
-  **once** after the re-scan so the gate can accept the write.
+  **once** before the re-scan so the gate can accept the write.
 - **If Step 3 was triggered by an on-demand scan (Flow 1)**, applying the fix is itself a gated
   `StrReplace`/`Write` call to the manifest, so the hook scans that write the first time. The re-scan
   command above is still required to validate the package.
+
+#### Report realtime hook verification
+
+Use the original findings from the trusted hook output for the batch you attempted to fix.
+Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
+Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
+the helper removes verified findings from the file. Keep those findings out of later attempts.
+For this scanner, each entry uses these fields:
+
+~~~text
+{"packageName": "<original package>", "cve": "<original CVE>"}
+~~~
+
+For a malicious package use `malicious: true` in place of `cve` and include the original
+`packageVersion` when known. Preserve the proxy settings from the ordinary OSS re-scan.
+A package the scanner does not classify remains pending.
+Include the original severity in `severity` when known. The context can also carry the actual
+`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, `machineUniqueId`, and credential-free
+`repoUrl`. Leave unknown fields out.
+
+Resolve `../../scripts/cx-verify.py` relative to this skill file. Use the plugin's Python launcher
+and the same canonical `cx` and source paths as the ordinary re-scan.
+Run the helper once after the edit succeeds:
+
+~~~text
+python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --context-file <context-path> --engine oss --agent Cursor-cli
+~~~
+
+The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
+existing CLI telemetry command. Use that output for the remediation summary. If the helper is
+unavailable before the scan starts, run the ordinary re-scan once and report its result.
+If the helper reports a telemetry failure, use the scan result it already printed.
 
 If the re-scan still reports the package, or the retry is denied, classify what remains against the
 packages you changed in Step 3:
@@ -390,9 +423,8 @@ that the Checkmarx tool returned no solution and no alternate package for (b).
   report it unresolved; only a human acknowledgment in Checkmarx Dev Assist accepts one, and that is
   not this skill's action to take or to offer as a choice.
 - Apply every fix only with `Write` or `StrReplace` on the manifest — never an install or lockfile
-  command; those escape the gate and cannot be verified. The shell commands this flow may run are the
-  Step 4 `cx scan oss-realtime` re-scan and the documented `cx ignore-vulnerability` command in
-  "Suppression" (never ignore a malicious package).
+  command; those escape the gate and cannot be verified. Use only the documented re-scan, verification helper,
+  and `cx ignore-vulnerability` command in the suppression step. The suppression rule for malicious packages still applies.
 - Only modify the dependency entries corresponding to the identified findings.
 - Insert clear `TODO` comments where a finding cannot be safely auto-remediated.
 - Remediation must be deterministic, auditable, and fully automated.
