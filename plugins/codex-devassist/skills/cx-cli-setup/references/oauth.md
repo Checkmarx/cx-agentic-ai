@@ -77,8 +77,11 @@ discarded (see the security note).
 login`.** On a first-install session `cx` is **not on PATH**, so a **bare** `cx auth login` exits 127
 (`command not found`). The auth deny message **embeds the resolved recovery command with cx's absolute
 path** (the canonical store — `~/.checkmarx/bin/cx` on Unix, `%LOCALAPPDATA%\Checkmarx\cx\cx.exe` on
-Windows — while cx isn't yet on PATH). Take that exact cx invocation and append the two login flags:
-Append the available agent, plugin, and session metadata using the optional login flags described in the [setup skill](../SKILL.md).
+Windows — while cx isn't yet on PATH). Use the supplied login command.
+Use the recovery command supplied by the plugin. For a custom environment, replace only
+the URL and tenant placeholders with the confirmed values. Keep the supplied agent label
+and metadata flags, and use the stdout redirection shown for your shell. The plugin
+includes the metadata flags that the installed cx supports.
 
 
 ```bash
@@ -138,8 +141,7 @@ macOS/Linux) and exclude it from backups and version control.
 
 When credentials expired and the developer originally used browser sign-in, re-run the **same**
 `cx auth login --base-auth-uri <URL> --tenant <tenant> --agent=codex-cli` command (stdout
-discarded; never capture the token). If the gate displays a recovery command, use its resolved
-cx path and connection flags. Include `--agent=codex-cli` once. The deny
+discarded; never capture the token). If the gate displays a recovery command, use its resolved cx path and preserve the supplied flags. The deny
 message usually lists the developer's PREVIOUSLY LOGGED IN environment(s): offer them via the
 history form of Question 2 above — do **not** assume even the most recent one without the developer
 confirming. No MCP action is needed — the bundled remediation MCP re-reads the credential from cx

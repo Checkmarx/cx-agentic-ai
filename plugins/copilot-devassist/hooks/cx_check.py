@@ -1089,8 +1089,7 @@ _API_KEY_RECOVERY_BULLET = (
 
 
 _LOGIN_METADATA_GUIDANCE = (
-    "\nFor browser sign-in, use the setup skill to add the known agent version, plugin version, "
-    "and current agent session ID through the optional login flags. Keep the supplied --agent value."
+    "\nFor browser sign-in, use the generated command and preserve any supplied metadata flags."
 )
 
 
@@ -1110,19 +1109,19 @@ def _auth_recovery_options(hook_input):
     client = _telemetry_client(hook_input)
     return (
         _api_key_recovery_bullet(client) + "\n"
-        + _oauth_recovery_bullet(_load_admin_config(), client=client)
+        + _oauth_recovery_bullet(_load_admin_config(), client=client, hook_input=hook_input)
         + _LOGIN_METADATA_GUIDANCE
     )
 
 
-def _oauth_recovery_command(base, tenant, client):
+def _oauth_recovery_command(base, tenant, client, metadata_suffix=""):
     args = "auth login --base-auth-uri {0} --tenant {1}".format(base, tenant)
     if client == _TELEMETRY_CLIENT:
         args += " --agent=" + _TELEMETRY_CLIENT
-    return _cx_recovery_command_str(args)
+    return _cx_recovery_command_str(args + metadata_suffix)
 
 
-def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT):
+def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT, *, hook_input=None):
     """The 'Browser sign-in (OAuth)' bullet for an auth-recovery deny context, in precedence order:
 
       1. the admin config supplied a VALIDATED base-auth-uri AND tenant → embed the real values and
@@ -1136,10 +1135,14 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT):
     `history=None` (the production call) loads the confirmed pairs LAZILY — only once the admin branch
     has not short-circuited. Tests inject explicit lists (including `[]` so a developer machine with
     real history cannot flake the placeholder-branch assertion)."""
+    metadata_suffix = (
+        cx_telemetry.oauth_login_metadata_suffix(_cx_exe(), client, hook_input)
+        if cx_telemetry is not None and hook_input is not None else ""
+    )
     base = cfg.get("cx_base_auth_uri")
     tenant = cfg.get("cx_tenant")
     if base and tenant:
-        cmd = _oauth_recovery_command(base, tenant, client)
+        cmd = _oauth_recovery_command(base, tenant, client, metadata_suffix)
         return _OAUTH_BULLET_LEAD + (
             "The --base-auth-uri and --tenant "
             "below were PRECONFIGURED (cx-onboarding.properties: the plugin's bundled "
@@ -1152,9 +1155,12 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT):
         pairs = "".join(
             "\n    [{0}] {1} @ {2}\n        {3}".format(
                 i + 1, t, b,
-                _oauth_recovery_command(b, t, client))
+                _oauth_recovery_command(b, t, client, metadata_suffix))
             for i, (b, t) in enumerate(history))
         _log("login_history", action="offered", count=len(history))
+        if metadata_suffix:
+            pairs += ("\nFor a custom environment, replace only <url> and <tenant> in this command:\n    "
+                      + _oauth_recovery_command("<url>", "<tenant>", client, metadata_suffix))
         return _OAUTH_BULLET_LEAD + (
             "The environment(s) below were used in an EARLIER `cx auth login` "
             "from this machine and are offered as a shortcut, NOT as verified history -- the plugin "
@@ -1168,7 +1174,7 @@ def _oauth_recovery_bullet(cfg, history=None, client=_TELEMETRY_CLIENT):
             "URL/tenant per the cx-cli-setup skill's oauth.md Question 2 (free-text form) -- NEVER "
             "guess or default values that are not listed. Ready-to-run command for each:" + pairs
         )
-    cmd = _oauth_recovery_command("<url>", "<tenant>", client)
+    cmd = _oauth_recovery_command("<url>", "<tenant>", client, metadata_suffix)
     return _OAUTH_BULLET_LEAD + (
         "Only AFTER OAuth is chosen, ask for the "
         "URL/tenant -- NEVER guess or default the --base-auth-uri or --tenant values (e.g. do not try "
@@ -2570,7 +2576,7 @@ def _oauth_login_metadata_update(hook_input):
     missing = set(_OAUTH_METADATA_FLAGS).difference(options)
     if not missing:
         return None
-    missing.intersection_update(_login_metadata_flags(exe))
+    missing.intersection_update(cx_telemetry.login_metadata_flags(exe))
     if not missing:
         return None
 
@@ -2587,21 +2593,6 @@ def _oauth_login_metadata_update(hook_input):
     if additions:
         return {**_tool_input(hook_input), "command": command + "".join(additions) + suffix}
     return None
-
-
-def _login_metadata_flags(exe):
-    """Only add options advertised by the executable that will perform the login."""
-    try:
-        result = subprocess.run(
-            [exe, "auth", "login", "--help"], stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=3, text=True, encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return set()
-    if result.returncode != 0:
-        return set()
-    return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", result.stdout))
 
 
 _MANUAL_API_KEY_MODES = ("prepare-api-key-auth", "confirm-api-key-auth")
