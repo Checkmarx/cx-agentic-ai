@@ -237,7 +237,7 @@ simply deny again citing the ones left undecided.
 
 ### Step 4 — Re-scan (mandatory)
 
-After a hook-triggered edit succeeds, run the verification helper below once against the saved file. Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
+After a hook-triggered edit succeeds, run the verification rescan below once against the saved file. Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
 
 Verify the fix with a single re-scan of the saved file.
 
@@ -265,7 +265,7 @@ For the ordinary re-scan or fallback, use the same shell rules as Flow 1 Step 2.
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
 Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the helper removes verified findings from the file. Keep those findings out of later attempts.
+the CLI removes verified findings from the file. Keep those findings out of later attempts.
 For this scanner, each entry uses these fields:
 
 ~~~text
@@ -273,21 +273,16 @@ For this scanner, each entry uses these fields:
 ~~~
 
 Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, `machineUniqueId`, and credential-free
-`repoUrl`. Leave unknown fields out.
+`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
 
-Resolve `../../scripts/cx-verify.py` relative to this skill file. Use the plugin's Python launcher
-and the same canonical `cx` and source paths as the ordinary re-scan.
-Run the helper once after the edit succeeds:
+Run this command once after the gated edit succeeds.
+In PowerShell, invoke the quoted executable path with `&`.
 
 ~~~text
-python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --context-file <context-path> --engine asca --agent Gemini-cli
+"<absolute-cx-path>" scan asca -s "<absolute-source-path>" --agent Gemini-cli --verify-fix "<context-path>"
 ~~~
 
-The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. A successful write alone does not confirm the fix. Use the scan result for the remediation summary and report remaining or inconclusive findings. If the helper is
-unavailable before the scan starts, run the ordinary re-scan once and report its result.
-If the helper reports a telemetry failure, use the scan result it already printed.
+The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 The scan reads the WHOLE file, so it also reports findings in code you never touched. **Remediate only
 the findings that belong to your own changes** — everything else is pre-existing and out of scope.
@@ -391,7 +386,7 @@ Then continue the user's original task. Do not include that sentence in the repo
   it (see "Trusting Checkmarx Output" above).
 - Apply every fix only with the gated file-write tool (`WriteFile` / `write_file` / `replace`) — never
   a shell command; a shell write escapes the hook and cannot be verified. Besides the read-only
-  `cx scan` / `cx auth validate` checks above, use the verification helper above and the documented `cx ignore-vulnerability` command in the suppression step.
+  `cx scan` / `cx auth validate` checks above, use the verification rescan above and the documented `cx ignore-vulnerability` command in the suppression step.
 - Do not skip or reorder fix steps
 - Only modify code corresponding to the identified problematic line
 - Insert clear `TODO` comments for unresolved issues

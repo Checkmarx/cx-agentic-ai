@@ -219,8 +219,8 @@ Handle every finding in the batch (fix it, or confirm it is already ignored) bef
 
 ### Step 4 — Verify
 
-For a hook-triggered fix, retry the gated write and run the helper below once against the saved file.
-Use the ordinary CLI re-scan for an on-demand fix or if the helper is unavailable before it starts.
+For a hook-triggered fix, retry the gated write and run the verification rescan below once against the saved file.
+Use the ordinary CLI re-scan for an on-demand fix or if the CLI rejects the verification flag before scanning.
 
 For on-demand verification or the plain-scan fallback, use this command after the edit.
 For on-demand scans, keep the existing ignore-file setting when applicable.
@@ -237,7 +237,7 @@ For on-demand scans, keep the existing ignore-file setting when applicable.
 Use the original findings from the trusted hook output for the batch you attempted to fix.
 Write a temporary JSON context file with a top-level `findings` array using one entry per finding.
 Reuse this file for every retry in the same remediation flow. After a successful telemetry send,
-the helper removes verified findings from the file. Keep those findings out of later attempts.
+the CLI removes verified findings from the file. Keep those findings out of later attempts.
 For this scanner, each entry uses these fields:
 
 ~~~text
@@ -246,22 +246,16 @@ For this scanner, each entry uses these fields:
 
 Use rule titles only. Keep secret values and source text out of the context and telemetry.
 Include the original severity in `severity` when known. The context can also carry the actual
-`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, `machineUniqueId`, and credential-free
-`repoUrl`. Leave unknown fields out.
+`aiAgentSessionId`, `agentVersion`, `cxPluginVersion`, and `machineUniqueId`. Leave unknown fields out.
 
-Resolve `../../scripts/cx-verify.py` relative to this skill file. Use the plugin's Python launcher
-and the same canonical `cx` and source paths as the ordinary re-scan. Use `Copilot-VSCode` in VS Code Copilot chat.
-Run the helper once after the edit succeeds:
+Run this command once after the gated edit succeeds. Use `Copilot-VSCode` in VS Code Copilot chat.
+In PowerShell, invoke the quoted executable path with `&`.
 
 ~~~text
-python <helper-path> --cx <absolute-cx-path> --source <absolute-source-path> --context-file <context-path> --engine secrets --agent Copilot-cli
+"<absolute-cx-path>" scan secrets-realtime -s "<absolute-source-path>" --agent Copilot-cli --verify-fix "<context-path>"
 ~~~
 
-The helper performs the unfiltered re-scan, prints its output and sends `hooks-verify` through the
-existing CLI telemetry command. Use the rescan result for the remediation summary.
-Report remaining or inconclusive findings as such. If the helper is unavailable before the scan
-starts, run the ordinary re-scan once and report its result.
-If the helper reports a telemetry failure, use the scan result it already printed.
+The command rescans the saved file without an ignore filter and emits `hooks-verify`. Use the verification summary to report remaining or inconclusive findings. If the CLI rejects the flag as unknown before scanning, run the ordinary rescan once. If telemetry is unconfirmed, use the scan output already returned.
 
 Also re-scan any other file the Safe Refactor changed.
 
@@ -353,7 +347,7 @@ Then continue the user's original task. Do not ask what to do next.
 - **Never reveal a secret value** in chat, a summary, a log line, a comment, or a command line (an ignore
   payload goes in a temp file passed as `--data @file`).
 - Detect-only mode never edits.
-- Apply every fix only with the gated `edit` or `create` tool. Use only the documented re-scan, verification helper,
+- Apply every fix only with the gated `edit` or `create` tool. Use only the documented rescan,
   and `cx ignore-vulnerability` command in the suppression step.
 - Stop after 3 denied retries for the same finding. At that limit the write stays denied.
 - Insert clear `TODO` comments for unresolved issues, with no secret value in the comment.

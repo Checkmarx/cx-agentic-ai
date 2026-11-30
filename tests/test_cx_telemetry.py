@@ -97,6 +97,10 @@ class HelpersTest(unittest.TestCase):
             self.assertEqual(cx_telemetry.agent_label(client), label)
 
     def test_auth_method_for_command(self):
+        self.assertEqual(
+            cx_telemetry.auth_method_for_command("cx auth login --apikey example"),
+            cx_telemetry.AUTH_METHOD_APIKEY,
+        )
         f = cx_telemetry.auth_method_for_command
         self.assertEqual(f("cx auth login --base-auth-uri https://x --tenant t"), "OAuth")
         self.assertEqual(f('"C:/cx/cx.exe" configure set --prop-name cx_apikey --prop-value k'), "APIKey")
@@ -115,6 +119,15 @@ class HelpersTest(unittest.TestCase):
         for flag, value in (("--agent", "Claude-cli"), ("--type", "authentication"), ("--status", "success"),
                             ("--plugin-type", "CLI"), ("--agent-version", "2.1.4"),
                             ("--cx-plugin-version", "1.0.3"), ("--event-attributes", "authMethod=OAuth")):
+            self.assertEqual(cmd[cmd.index(flag) + 1], value)
+
+    def test_terminal_api_key_confirmation_includes_copilot_metadata(self):
+        cmd = cx_telemetry.auth_command("cx", "copilot-cli", "1.0.117", "1.0.5", "APIKey", "session-123")
+        for flag, value in (
+            ("--agent", "Copilot-cli"), ("--ai-provider", "Copilot"),
+            ("--agent-version", "1.0.117"), ("--cx-plugin-version", "1.0.5"),
+            ("--event-attributes", "authMethod=APIKey;aiAgentSessionId=session-123"),
+        ):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
 
     def test_auth_command_omits_unknown_values(self):
@@ -241,6 +254,41 @@ class GatePassTest(_TempDirs):
 
 @unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
 class SendTest(_TempDirs):
+    def test_vscode_login_sends_version_provider_and_current_session(self):
+        executable = os.path.abspath(os.path.join(
+            "Microsoft VS Code", "resources", "app", "node_modules.asar.unpacked",
+            "@github", "copilot-sdk-win32-x64", "prebuilds", "win32-x64", "copilot-runtime.exe",
+        ))
+        cx_telemetry.note_unauthenticated(self.dir, 1.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login --base-uri https://example.test --tenant dev")
+        with mock.patch.object(cx_telemetry, "_spawn_worker") as spawn:
+            self.assertEqual(cx_telemetry.on_gate_pass(
+                self.dir, "copilot-vscode", "cx", cred_mtime=2.0,
+                agent_session_id="vscode-session", agent_executable=executable,
+            ), "auth")
+        args = spawn.call_args.args[0]
+        run, calls = self.fake_run()
+
+        def run_with_version(command, timeout):
+            if command[0] == executable:
+                self.assertEqual(tuple(command), (executable, "--version"))
+                return 0, "Copilot runtime 1.0.117"
+            return run(command, timeout)
+
+        with mock.patch.object(cx_telemetry, "_run", side_effect=run_with_version), \
+                mock.patch.object(cx_telemetry, "plugin_version", return_value="1.0.5"):
+            self.assertEqual(cx_telemetry.worker_main(args), 0)
+        sends = [cmd for cmd in calls if "--type" in cmd]
+        self.assertEqual(len(sends), 1)
+        event = sends[0]
+        for flag, value in {
+            "--agent": "Copilot-VSCode", "--ai-provider": "Copilot",
+            "--agent-version": "1.0.117", "--cx-plugin-version": "1.0.5",
+            "--event-attributes": "authMethod=OAuth;aiAgentSessionId=vscode-session",
+        }.items():
+            self.assertEqual(event[event.index(flag) + 1], value)
+        self.assertTrue(self.state()["auth_sent"])
+
     def fake_run(self, supported=True, code=0, rewrite_to=None):
         calls = []
 

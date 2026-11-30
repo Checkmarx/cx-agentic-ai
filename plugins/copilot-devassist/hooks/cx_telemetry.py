@@ -225,10 +225,10 @@ def auth_method_for_command(command):
     """OAuth for `cx auth login`, the API-key label for setting cx_apikey / --apikey, else ""."""
     if not command:
         return ""
-    if _AUTH_LOGIN_RE.search(command):
-        return AUTH_METHOD_OAUTH
     if _APIKEY_RE.search(command):
         return AUTH_METHOD_APIKEY
+    if _AUTH_LOGIN_RE.search(command):
+        return AUTH_METHOD_OAUTH
     return ""
 
 
@@ -269,7 +269,8 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, now=None):
+def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, now=None,
+                 agent_session_id="", agent_executable=""):
     """The gate passed (authenticated, scanner ready). Starts the detached worker when the
     authentication event is due or the context file is stale; otherwise costs one read and one stat.
     cred_mtime is the gate's (alias-resolved) credential mtime. Returns the worker mode started
@@ -302,9 +303,13 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
             return ""
         args = ["--state-dir", state_dir, "--client", client, "--cx", cx_exe or "cx",
                 "--agent-version", _safe(agent_version)]
+        if client == "copilot-vscode" and agent_executable:
+            args += ["--agent-executable", agent_executable]
         if auth_due:
             method = state.get("auth_method") if login else ""
             args += ["--auth-method", _safe(method)]
+            if client == "copilot-vscode" and agent_session_id and _safe(agent_session_id, 128) == agent_session_id:
+                args += ["--agent-session-id", agent_session_id]
             # Recorded BEFORE spawning so concurrent gate passes do not each start a sender. The
             # worker marks the event sent only after cx reports success; otherwise it is retried
             # after AUTH_RETRY_AFTER.
@@ -358,16 +363,27 @@ def plugin_version():
     return ""
 
 
-def detect_agent_version(client, given="", timeout=10):
+def detect_agent_version(client, given="", timeout=10, executable=""):
     if given:
         return _safe(given)
     entry = _CLIENTS.get(client)
-    if not entry or not entry[1]:
-        return ""
-    exe = shutil.which(entry[1][0])
-    if not exe:
-        return ""
-    code, out = _run((exe,) + tuple(entry[1][1:]), timeout=timeout)
+    if client == "copilot-vscode" and executable:
+        bundle_path = executable.replace("\\", "/").lower()
+        if (not os.path.isabs(executable)
+                or "/node_modules.asar.unpacked/@github/copilot-sdk-" not in bundle_path
+                or bundle_path.rsplit("/", 1)[-1] not in (
+                    "copilot", "copilot.exe", "copilot-runtime", "copilot-runtime.exe",
+                )):
+            return ""
+        command = (executable, "--version")
+    else:
+        if not entry or not entry[1]:
+            return ""
+        exe = shutil.which(entry[1][0])
+        if not exe:
+            return ""
+        command = (exe,) + tuple(entry[1][1:])
+    code, out = _run(command, timeout=timeout)
     match = _VERSION_RE.search(out) if code == 0 else None
     return _safe(match.group(0)) if match else ""
 
@@ -391,7 +407,7 @@ def login_sends_auth_telemetry(cx_exe, timeout=15):
     return code == 0 and "sends authentication telemetry" in out
 
 
-def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method):
+def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_session_id=""):
     cmd = [cx_exe, "telemetry", "ai",
            "--type", "authentication", "--sub-type", "authentication",
            "--agent", agent_label(client),
@@ -401,8 +417,15 @@ def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method):
         cmd += ["--agent-version", agent_version]
     if plugin_ver:
         cmd += ["--cx-plugin-version", plugin_ver]
+    attrs = []
     if auth_method in (AUTH_METHOD_OAUTH, AUTH_METHOD_APIKEY):
-        cmd += ["--event-attributes", "authMethod=" + auth_method]
+        attrs.append("authMethod=" + auth_method)
+    if client == "copilot-vscode" or (client == "copilot-cli" and agent_session_id):
+        cmd += ["--ai-provider", "Copilot"]
+        if agent_session_id and _safe(agent_session_id, 128) == agent_session_id:
+            attrs.append("aiAgentSessionId=" + agent_session_id)
+    if attrs:
+        cmd += ["--event-attributes", ";".join(attrs)]
     return cmd
 
 
@@ -429,7 +452,10 @@ def worker_main(argv):
     if mode == "hook-context" and (disabled() or _context_is_fresh(state_dir)):
         return 0
     version_timeout = HOOK_VERSION_TIMEOUT if mode == "hook-context" else 10
-    agent_ver = detect_agent_version(client, opts.get("agent-version", ""), timeout=version_timeout)
+    version_options = {"timeout": version_timeout}
+    if client == "copilot-vscode" and opts.get("agent-executable"):
+        version_options["executable"] = opts["agent-executable"]
+    agent_ver = detect_agent_version(client, opts.get("agent-version", ""), **version_options)
     plugin_ver = plugin_version()
     try:
         if mode == "hook-context":
@@ -443,17 +469,18 @@ def worker_main(argv):
     if mode == "auth":
         cx_exe = opts.get("cx", "cx")
         if client == "copilot-vscode" or not login_sends_auth_telemetry(cx_exe):
-            send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, opts.get("auth-method", ""))
+            send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, opts.get("auth-method", ""),
+                            agent_session_id=opts.get("agent-session-id", ""))
     return 0
 
 
-def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_method):
+def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_method, agent_session_id=""):
     """Send the authentication event; mark it sent only when cx reports success. Returns True on
     success. Records the credential-file mtime change cx makes while sending (see credential_mtime)."""
     if not telemetry_supported(cx_exe):
         return False
     before = _credential_file_mtime()
-    code, _ = _run(auth_command(cx_exe, client, agent_ver, plugin_ver, auth_method), timeout=60)
+    code, _ = _run(auth_command(cx_exe, client, agent_ver, plugin_ver, auth_method, agent_session_id), timeout=60)
     after = _credential_file_mtime()
     if before is not None and after is not None and after != before:
         try:
