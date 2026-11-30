@@ -256,6 +256,8 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 4 — Verify
 
+For a finding from a realtime hook in this CLI agent, run the re-scan on the same file or manifest after the edit succeeds, using `--agent=cursor-cli` and a quoted `--verify-finding` value for each original finding you attempted to fix. Use `package-name@CVE`, or `package-name@malicious` for a malicious package. Omit `--ignored-file-path` so suppression cannot make a finding appear resolved. Use `--optional-flags` to pass metadata you have from the original hook finding or session. Include the actual `aiAgentSessionId`, original `vulnerabilityId` and original `problemSeverity` when available, for example `--optional-flags "aiAgentSessionId=<session>;vulnerabilityId=<original ID>;problemSeverity=High"`. Use the original rule title for a secret finding. If the installed CLI lacks `--verify-finding`, use the normal re-scan below and report the result. A failed re-scan leaves the fix pending.
+
 Run the same `cx scan oss-realtime -s "<manifest-path>"` command as Flow 1 (same shell form and
 canonical path), for vulnerable and malicious packages. That re-scan validates each package. A package
 is fixed only when the re-scan no longer reports it. Do not treat the hook retry as the check, and do

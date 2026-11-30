@@ -223,6 +223,8 @@ the gate will simply deny again citing the ones left undecided.
 
 ### Step 3 — Verify
 
+For a finding from a realtime hook in Copilot CLI or VS Code Copilot chat, run the re-scan on the same file or manifest after the edit succeeds, using `--agent=copilot-cli` and a quoted `--verify-finding` value for each original finding you attempted to fix. In VS Code Copilot chat, use `--agent=copilot-vscode`. Use the original finding `Title`. Omit `--ignored-file-path` so suppression cannot make a finding appear resolved. Use `--optional-flags` to pass metadata you have from the original hook finding or session. Include the actual `aiAgentSessionId`, original `vulnerabilityId` and original `problemSeverity` when available, for example `--optional-flags "aiAgentSessionId=<session>;vulnerabilityId=<original ID>;problemSeverity=High"`. Use the original rule title for a secret finding. If the installed CLI lacks `--verify-finding`, use the normal re-scan below and report the result. A failed re-scan leaves the fix pending.
+
 Verification is the re-scan command in this step. The hook retry only unblocks the write; it is not the check:
 
 - **If Step 2 was triggered by a hook-blocked `create`/`edit`**, validate by re-scanning with the same
