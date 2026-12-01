@@ -766,11 +766,12 @@ def _auth_probe_with_grace():
 
 def _is_authenticated(identity=None):
     """Return True if cx can reach and authenticate with Checkmarx One. Cached for the SAME resolved
-    cx binary only — a swapped binary (possibly different credentials) re-validates. NOTE: this is the
-    GATE's notion of authenticated; it is NOT sufficient on its own — the native scanner authenticates
-    differently (see _scanner_state)."""
+    cx binary and credential file only — a swapped binary (possibly different credentials), a logout or
+    a new login re-validates. NOTE: this is the GATE's notion of authenticated; it is NOT sufficient on
+    its own — the native scanner authenticates differently (see _scanner_state)."""
     cx, mtime = identity if identity is not None else _binary_identity()
-    return _cached_probe(_AUTH_CACHE_FILE, _AUTH_CACHE_TTL, {"cx": cx, "mtime": mtime},
+    return _cached_probe(_AUTH_CACHE_FILE, _AUTH_CACHE_TTL,
+                         {"cx": cx, "mtime": mtime, "cred": _credential_mtime()},
                          _auth_probe_with_grace, lambda ok: ok is True)
 
 

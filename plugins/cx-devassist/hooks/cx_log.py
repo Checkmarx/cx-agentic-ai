@@ -121,11 +121,12 @@ _EVENTS = {
     },
     "telemetry": {
         # Dev Assist analytics (hooks/cx_telemetry.py): which detached worker the gate started
-        # ("auth" sends the authentication event, "context" refreshes the versions cx hooks reports),
-        # or that a telemetry hook failed (reason_code is the exception type only). Never carries a
-        # command line, version string, path or any value sent to Checkmarx.
+        # ("auth" sends the authentication event, "failures" sends failed logins on their own,
+        # "context" refreshes the versions cx hooks reports), or that a telemetry hook failed
+        # (reason_code is the exception type only). Never carries a command line, version string,
+        # path or any value sent to Checkmarx.
         "result": _enum({"started", "error"}),
-        "mode": _enum({"auth", "context"}),
+        "mode": _enum({"auth", "failures", "context"}),
         "reason_code": _token,
     },
     "mcp_connect": {
