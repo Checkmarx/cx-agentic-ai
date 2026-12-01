@@ -1091,7 +1091,7 @@ _API_KEY_RECOVERY_BULLET = (
 
 def _api_key_recovery_bullet(client):
     if (client in (_TELEMETRY_CLIENT, "copilot-vscode") and cx_telemetry is not None
-            and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3)):
+            and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=8)):
         return (
             "- API key (ask this first): follow Path A in /cx-cli-setup to prepare "
             "the login in this conversation. Give the developer this command to run in their "
