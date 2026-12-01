@@ -39,7 +39,7 @@ Only when you are running in **VS Code** (GitHub Copilot Chat in VS Code: the en
 
 ## Scanner switch (check first)
 
-Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_asca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the ASCA scanner off: **do not run the scan or remediate**; reply with one line saying ASCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `low`), report and remediate only findings at or above that severity. This switch never blocks a hook.
+Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_asca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the ASCA scanner off: **do not run the scan or remediate**; reply with one line saying ASCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `high`), report and remediate only findings at or above that severity. This switch never blocks a hook.
 
 ## Prerequisites
 
