@@ -23,6 +23,13 @@ When the session id differs from the one recorded when cx looked unauthenticated
 the event sent without sending a second one. Logins cx did not report (no --agent, `cx configure`)
 leave the session id unchanged, and the worker sends the event itself.
 
+A failed login is sent the same way, later. While cx is unauthenticated it has no token to post with,
+so the gate remembers each observed login command and calls it failed when the credential is still
+unchanged and either the next login command arrives or the gate still finds cx unauthenticated once
+cx's browser wait (LOGIN_WAIT) is over. The failures are sent, oldest first and with their original
+time in eventAttributes.failedAt, by the worker that sends the next authentication event. Failures
+are recorded only while the gate knows cx is unauthenticated: a signed-in cx reports its own.
+
 Sending the authentication event makes cx write the new session id into that same file. The worker
 records the file's mtime before and after its own send (cx_telemetry_cred.json, shared by every
 plugin), and credential_mtime() maps the "after" value back to "before", so the gate's credential
@@ -66,6 +73,16 @@ PLUGIN_TYPE = "CLI"
 AUTH_METHOD_OAUTH = "OAuth"
 AUTH_METHOD_APIKEY = os.environ.get("CX_TELEMETRY_AUTH_METHOD_APIKEY_LABEL", "APIKey")
 AUTH_STATUS_RESULT = "Authentication successful."
+AUTH_FAILURE_STATUS = "Failure"
+# Reason codes cx's own `cx auth login --agent ...` failure events use. The plugin never sees the
+# login's error, so the error code is always Unknown.
+_LOGIN_FAILURE_REASONS = {
+    AUTH_METHOD_OAUTH: "browser_authentication_failed",
+    AUTH_METHOD_APIKEY: "api_key_authentication_failed",
+}
+LOGIN_WAIT = 5 * 60  # cx waits about this long for the developer to finish a browser sign-in
+FAILED_LOGIN_TTL = 7 * 24 * 60 * 60
+_MAX_FAILED_LOGINS = 3
 
 # Client key -> (telemetry agent label, command printing the agent's version or None). The labels match
 # what ast-cli's hostenv.TelemetryAgent sends for the scan/remediation events ("<Agent>-CLI", and
@@ -268,34 +285,62 @@ def auth_method_for_command(command):
 
 # --- called by the gate (must be cheap and never raise) -------------------------------------------
 
-def note_unauthenticated(state_dir, cred_mtime=None):
+def _record_failed_login(state, attempt):
+    failures = [f for f in state.get("failed_logins") or [] if isinstance(f, dict)]
+    failures.append({"method": attempt.get("method", ""), "at": attempt.get("at")})
+    state["failed_logins"] = failures[-_MAX_FAILED_LOGINS:]
+
+
+def note_unauthenticated(state_dir, cred_mtime=None, now=None):
     """The gate found cx unauthenticated. If the credential has changed by the next authenticated pass,
-    that pass is a new login. cred_mtime is the gate's (alias-resolved) credential mtime right now."""
+    that pass is a new login. cred_mtime is the gate's (alias-resolved) credential mtime right now.
+    A login command older than LOGIN_WAIT that left the credential unchanged has failed."""
     if disabled():
         return
     try:
+        now = now or time.time()
         state = _read_state(state_dir)
+        changed = False
         if not state.get("pending_login"):
             state["pending_login"] = True
             state["pending_cred"] = cred_mtime
             state["pending_session"] = cx_session_id()
+            changed = True
+        attempt = state.get("login_attempt")
+        if isinstance(attempt, dict) and _is_number(attempt.get("at")) and now - attempt["at"] >= LOGIN_WAIT:
+            if attempt.get("cred") == cred_mtime:
+                _record_failed_login(state, attempt)
+            state.pop("login_attempt", None)
+            changed = True
+        if changed:
             _write_state(state_dir, state)
     except Exception as e:
         _LOG.error("note_unauthenticated failed: %s", type(e).__name__)
 
 
-def note_login_command(state_dir, command):
-    """Remember how the developer is signing in, from a login command the gate observed."""
+def note_login_command(state_dir, command, now=None):
+    """Remember how the developer is signing in, from a login command the gate observed. While cx is
+    unauthenticated, an earlier login command that left the credential unchanged has failed."""
     if disabled():
         return
     try:
         method = auth_method_for_command(command)
         if not method:
             return
+        now = now or time.time()
         state = _read_state(state_dir)
-        if state.get("auth_method") != method:
-            state["auth_method"] = method
-            _write_state(state_dir, state)
+        cred = credential_mtime(state_dir, _credential_file_mtime())
+        if cred is None and not state.get("pending_login"):
+            # No credential file at all: cx is unauthenticated even though no gate call has said so.
+            state["pending_login"] = True
+            state["pending_cred"] = None
+            state["pending_session"] = ""
+        previous = state.get("login_attempt")
+        if isinstance(previous, dict) and state.get("pending_login") and previous.get("cred") == cred:
+            _record_failed_login(state, previous)
+        state["auth_method"] = method
+        state["login_attempt"] = {"method": method, "at": now, "cred": cred}
+        _write_state(state_dir, state)
     except Exception as e:
         _LOG.error("note_login_command failed: %s", type(e).__name__)
 
@@ -346,13 +391,17 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
         state = _read_state(state_dir)
         changed = False
         login = False
+        if "login_attempt" in state:
+            state.pop("login_attempt")  # authenticated: whatever that login command did is settled
+            changed = True
         if state.get("pending_login"):
             if cred_mtime != state.get("pending_cred"):
                 login = True  # the credential changed since cx looked unauthenticated: a new login
             else:
                 # Same credential as when cx looked unauthenticated: the backend was slow or
-                # unreachable, which the gate cannot tell apart from "unauthenticated". Not a login.
-                for key in ("pending_login", "pending_cred", "pending_session"):
+                # unreachable, which the gate cannot tell apart from "unauthenticated". Not a login,
+                # and cx was signed in all along, so it reported any failed login itself.
+                for key in ("pending_login", "pending_cred", "pending_session", "failed_logins"):
                     state.pop(key, None)
                 changed = True
         auth_due = login or not state.get("auth_sent")
@@ -477,18 +526,35 @@ def login_metadata_flags(cx_exe, timeout=3):
     return set(re.findall(r"(?m)^[ \t]+(--[a-z-]+)(?=\s)", out)) if code == 0 else set()
 
 
-def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_session_id=""):
-    # --status stays lowercase "success": that exact value is what makes cx start a new session id.
+def _auth_base_command(cx_exe, client, agent_version, plugin_ver, status, status_result):
     cmd = [cx_exe, "telemetry", "ai",
            "--type", "authentication", "--sub-type", "authentication",
            "--agent", agent_label(client),
            "--ai-provider", agent_label(client).split("-", 1)[0],
            "--plugin-type", PLUGIN_TYPE,
-           "--status", "success", "--status-result", AUTH_STATUS_RESULT]
+           "--status", status, "--status-result", status_result]
     if agent_version:
         cmd += ["--agent-version", agent_version]
     if plugin_ver:
         cmd += ["--cx-plugin-version", plugin_ver]
+    return cmd
+
+
+def failed_login_command(cx_exe, client, agent_version, plugin_ver, auth_method, failed_at):
+    reason = _LOGIN_FAILURE_REASONS.get(auth_method, "authentication_failed")
+    status_result = "Authentication failed. Reason: %s, Error Code: Unknown" % reason
+    cmd = _auth_base_command(cx_exe, client, agent_version, plugin_ver, AUTH_FAILURE_STATUS, status_result)
+    attrs = []
+    if auth_method in (AUTH_METHOD_OAUTH, AUTH_METHOD_APIKEY):
+        attrs.append("authMethod=" + auth_method)
+    attrs.append("reasonCode=" + reason)
+    attrs.append("failedAt=" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failed_at)))
+    return cmd + ["--event-attributes", ";".join(attrs)]
+
+
+def auth_command(cx_exe, client, agent_version, plugin_ver, auth_method, agent_session_id=""):
+    # --status stays lowercase "success": that exact value is what makes cx start a new session id.
+    cmd = _auth_base_command(cx_exe, client, agent_version, plugin_ver, "success", AUTH_STATUS_RESULT)
     attrs = []
     if auth_method in (AUTH_METHOD_OAUTH, AUTH_METHOD_APIKEY):
         attrs.append("authMethod=" + auth_method)
@@ -539,6 +605,7 @@ def worker_main(argv):
         _LOG.error("write_context failed: %s", type(e).__name__)
     if mode == "auth":
         cx_exe = opts.get("cx", "cx")
+        send_failed_logins(state_dir, client, cx_exe, agent_ver, plugin_ver)
         if client != "copilot-vscode" and login_sends_auth_telemetry(cx_exe) \
                 and _login_reported_by_cx(opts.get("session-baseline", "")):
             _mark_auth_sent(state_dir)
@@ -558,7 +625,8 @@ def _login_reported_by_cx(baseline):
 def _mark_auth_sent(state_dir):
     try:
         state = _read_state(state_dir)
-        for key in ("pending_login", "pending_cred", "pending_session", "auth_method", "auth_inflight"):
+        for key in ("pending_login", "pending_cred", "pending_session", "auth_method", "auth_inflight",
+                    "login_attempt"):
             state.pop(key, None)
         state["auth_sent"] = True
         _write_state(state_dir, state)
@@ -566,19 +634,57 @@ def _mark_auth_sent(state_dir):
         _LOG.error("marking the authentication event sent failed: %s", type(e).__name__)
 
 
-def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_method, agent_session_id=""):
-    """Send the authentication event; mark it sent only when cx reports success. Returns True on
-    success. Records the credential-file mtime change cx makes while sending (see credential_mtime)."""
-    if not telemetry_supported(cx_exe):
-        return False
+def _run_send(cmd):
+    """Run a `cx telemetry ai` send, recording the credential-file mtime change cx makes while sending
+    (see credential_mtime). Returns cx's exit code."""
     before = _credential_file_mtime()
-    code, _ = _run(auth_command(cx_exe, client, agent_ver, plugin_ver, auth_method, agent_session_id), timeout=60)
+    code, _ = _run(cmd, timeout=60)
     after = _credential_file_mtime()
     if before is not None and after is not None and after != before:
         try:
             _record_cred_alias(before, after)
         except (OSError, ValueError) as e:
             _LOG.error("recording the credential alias failed: %s", type(e).__name__)
+    return code
+
+
+def _failed_logins(state, now):
+    return [f for f in state.get("failed_logins") or []
+            if isinstance(f, dict) and _is_number(f.get("at")) and 0 <= now - f["at"] < FAILED_LOGIN_TTL]
+
+
+def send_failed_logins(state_dir, client, cx_exe, agent_ver, plugin_ver, now=None):
+    """Send the failed logins recorded while cx was unauthenticated, oldest first, and forget each one
+    cx accepted. Returns how many were sent."""
+    now = now or time.time()
+    failures = _failed_logins(_read_state(state_dir), now)
+    sent = []
+    if failures and telemetry_supported(cx_exe):
+        for failure in failures:
+            cmd = failed_login_command(cx_exe, client, agent_ver, plugin_ver, failure.get("method", ""), failure["at"])
+            if _run_send(cmd) != 0:
+                break
+            sent.append(failure["at"])
+    try:
+        state = _read_state(state_dir)
+        if "failed_logins" in state:
+            remaining = [f for f in _failed_logins(state, now) if f["at"] not in sent]
+            if remaining:
+                state["failed_logins"] = remaining
+            else:
+                state.pop("failed_logins")
+            _write_state(state_dir, state)
+    except (OSError, ValueError) as e:
+        _LOG.error("updating the failed logins failed: %s", type(e).__name__)
+    return len(sent)
+
+
+def send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, auth_method, agent_session_id=""):
+    """Send the authentication event; mark it sent only when cx reports success. Returns True on
+    success. Records the credential-file mtime change cx makes while sending (see credential_mtime)."""
+    if not telemetry_supported(cx_exe):
+        return False
+    code = _run_send(auth_command(cx_exe, client, agent_ver, plugin_ver, auth_method, agent_session_id))
     if code != 0:
         return False
     _mark_auth_sent(state_dir)
