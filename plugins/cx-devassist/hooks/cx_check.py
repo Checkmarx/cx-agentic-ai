@@ -680,7 +680,7 @@ _API_KEY_RECOVERY_BULLET = (
 
 
 def _api_key_recovery_bullet():
-    if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=8):
+    if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3):
         args = "auth login --apikey <your-api-key> --agent=" + _telemetry_agent_label().lower()
         return (
             "- API key (ask this first): this CLI supports API-key sign-in. Give the developer "
