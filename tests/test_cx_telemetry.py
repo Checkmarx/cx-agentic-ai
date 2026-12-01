@@ -278,10 +278,78 @@ class GatePassTest(_TempDirs):
         self.assertEqual(self.spawned, [])
 
     def test_method_is_not_reported_for_the_first_ever_event(self):
+        self.write_credential(100.0)
         cx_telemetry.note_login_command(self.dir, "cx auth login --base-auth-uri https://x --tenant t")
         cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=100.0)
         args = self.spawned[-1]
         self.assertEqual(args[args.index("--auth-method") + 1], "")
+
+    def test_login_command_without_any_credential_is_a_pending_login(self):
+        cx_telemetry.note_login_command(self.dir, "cx auth login --base-auth-uri https://x --tenant t")
+        self.assertTrue(self.state()["pending_login"])
+        cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=100.0)
+        args = self.spawned[-1]
+        self.assertEqual(args[args.index("--auth-method") + 1], "OAuth")
+
+    def test_retried_login_with_an_unchanged_credential_records_the_failure(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login --base-auth-uri https://x --tenant t", now=1000.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login --base-auth-uri https://x --tenant t", now=1060.0)
+        state = self.state()
+        self.assertEqual(state["failed_logins"], [{"method": "OAuth", "at": 1000.0}])
+        self.assertEqual(state["login_attempt"]["at"], 1060.0)
+
+    def test_retry_after_the_credential_changed_is_not_a_failure(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1000.0)
+        self.write_credential(200.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1060.0)
+        self.assertNotIn("failed_logins", self.state())
+
+    def test_signed_in_cx_reports_its_own_failed_logins(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1000.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1060.0)
+        self.assertNotIn("failed_logins", self.state())
+
+    def test_unauthenticated_after_the_browser_wait_records_the_failure(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0, now=900.0)
+        cx_telemetry.note_login_command(self.dir, "cx configure set --prop-name cx_apikey --prop-value x", now=1000.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0, now=1000.0 + cx_telemetry.LOGIN_WAIT - 1)
+        self.assertNotIn("failed_logins", self.state(), "the sign-in may still be in progress")
+        cx_telemetry.note_unauthenticated(self.dir, 100.0, now=1000.0 + cx_telemetry.LOGIN_WAIT)
+        state = self.state()
+        self.assertEqual(state["failed_logins"], [{"method": "APIKey", "at": 1000.0}])
+        self.assertNotIn("login_attempt", state)
+
+    def test_failures_wait_for_the_next_login(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1000.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1060.0)
+        self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=200.0), "auth")
+        state = self.state()
+        self.assertEqual(len(state["failed_logins"]), 1, "the auth worker sends them")
+        self.assertNotIn("login_attempt", state)
+
+    def test_backend_timeout_drops_the_recorded_failures(self):
+        self.mark_sent()
+        self.write_credential(100.0)
+        cx_telemetry.note_unauthenticated(self.dir, 100.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1000.0)
+        cx_telemetry.note_login_command(self.dir, "cx auth login", now=1060.0)
+        self.assertEqual(cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=100.0), "")
+        state = self.state()
+        self.assertNotIn("failed_logins", state)
+        self.assertNotIn("login_attempt", state)
 
     def test_stale_context_only_refreshes_the_context(self):
         self.mark_sent()
@@ -480,6 +548,41 @@ class SendTest(_TempDirs):
                         mock.patch.object(cx_telemetry, "send_auth_event") as send:
                     self.assertEqual(cx_telemetry.worker_main(args), 0)
                 send.assert_called_once()
+
+    def write_failures(self, failures):
+        with open(os.path.join(self.dir, cx_telemetry.STATE_FILE), "w", encoding="utf-8") as f:
+            json.dump({"failed_logins": failures, "pending_login": True}, f)
+
+    def test_worker_sends_failed_logins_before_the_login(self):
+        now = time.time()
+        self.write_failures([{"method": "OAuth", "at": now - 600}, {"method": "APIKey", "at": now - 300}])
+        run, calls = self.fake_run()
+        args = ["auth", "--state-dir", self.dir, "--client", "claude", "--cx", "cx",
+                "--agent-version", "2.1.4", "--auth-method", "OAuth", "--session-baseline", ""]
+        with mock.patch.object(cx_telemetry, "_run", side_effect=run), \
+                mock.patch.object(cx_telemetry, "plugin_version", return_value="1.0.5"):
+            self.assertEqual(cx_telemetry.worker_main(args), 0)
+        sends = [c for c in calls if "--type" in c]
+        self.assertEqual([s[s.index("--status") + 1] for s in sends], ["Failure", "Failure", "success"])
+        oauth = sends[0]
+        self.assertEqual(oauth[oauth.index("--status-result") + 1],
+                         "Authentication failed. Reason: browser_authentication_failed, Error Code: Unknown")
+        attrs = oauth[oauth.index("--event-attributes") + 1].split(";")
+        self.assertEqual(attrs[:2], ["authMethod=OAuth", "reasonCode=browser_authentication_failed"])
+        self.assertEqual(attrs[2], "failedAt=" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 600)))
+        self.assertIn("reasonCode=api_key_authentication_failed", sends[1][sends[1].index("--event-attributes") + 1])
+        self.assertEqual(oauth[oauth.index("--agent") + 1], "Claude-CLI")
+        self.assertEqual(self.state(), {"auth_sent": True})
+
+    def test_unsent_failed_logins_are_kept_and_expired_ones_dropped(self):
+        now = time.time()
+        self.write_failures([{"method": "OAuth", "at": now - cx_telemetry.FAILED_LOGIN_TTL - 1},
+                             {"method": "OAuth", "at": now - 60}])
+        run, calls = self.fake_run(code=1)
+        with mock.patch.object(cx_telemetry, "_run", side_effect=run):
+            self.assertEqual(cx_telemetry.send_failed_logins(self.dir, "claude", "cx", "", "", now=now), 0)
+        self.assertEqual(len([c for c in calls if "--type" in c]), 1)
+        self.assertEqual(self.state()["failed_logins"], [{"method": "OAuth", "at": now - 60}])
 
     def test_cx_session_id(self):
         self.assertEqual(cx_telemetry.cx_session_id(), "", "no credential file")
