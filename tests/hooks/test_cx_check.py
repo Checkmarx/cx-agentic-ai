@@ -431,7 +431,7 @@ class TestRecoveryMessaging(unittest.TestCase):
         self.assertIn("Path A in /cx-cli-setup", context)
         self.assertNotIn("configure set --prop-name cx_apikey", context)
         self.login_support.assert_called_once()
-        self.assertEqual(self.login_support.call_args[1]["timeout"], 8)
+        self.assertEqual(self.login_support.call_args[1]["timeout"], 3)
 
     def test_recovery_command_uses_resolved_absolute_path_first_session(self):
         # When cx resolves to a canonical absolute path (first-install session, not yet on PATH), the
