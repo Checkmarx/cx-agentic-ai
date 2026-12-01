@@ -66,12 +66,12 @@ class _TempHome(unittest.TestCase):
 
 
 class BundledFile(unittest.TestCase):
-    def test_ships_switches_on_threshold_low(self):
+    def test_ships_switches_on_threshold_high(self):
         with open(BUNDLED, "r", encoding="utf-8") as f:
             active = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
         self.assertEqual(active, ["cx_asca_scanner_enabled=true", "cx_sca_scanner_enabled=true",
                                   "cx_kics_scanner_enabled=true", "cx_secret_scanner_enabled=true",
-                                  "cx_severity_threshold=low"])
+                                  "cx_severity_threshold=high"])
 
     def test_bundle_has_no_url_or_tenant(self):
         # The shipped defaults must not pre-fill anyone's environment.

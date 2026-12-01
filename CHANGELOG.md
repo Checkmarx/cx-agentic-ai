@@ -18,7 +18,7 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
   the bundled value, per key. Both files use the same strict validation.
 - **Scanner switches and severity threshold:** `cx_asca_scanner_enabled`, `cx_sca_scanner_enabled`,
   `cx_kics_scanner_enabled` (default on; only `false`/`0`/`no`/`off`/`disabled` turns one off) and
-  `cx_severity_threshold` (`low`…`critical`, default `low`) are honoured by the `cx-devassist-asca`,
+  `cx_severity_threshold` (`low`…`critical`, default `high`) are honoured by the `cx-devassist-asca`,
   `-sca` and `-kics` skills. Only the secrets switch (below) changes a gate decision.
 - **Limitation:** the native `cx hooks claude-*` scan does not read the file yet (ast-cli applies it to
   Copilot CLI only), so a disabled scanner or a below-threshold finding can still block a write. The
