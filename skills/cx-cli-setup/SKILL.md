@@ -130,7 +130,8 @@ When the login help documents API-key sign-in, give the developer this command t
 own terminal:
 
 ```bash
-cx auth login --apikey <your-api-key> --agent=gemini-cli```
+cx auth login --apikey <your-api-key> --agent=gemini-cli
+```
 
 Give the developer exactly this command with the key placeholder; add no other flags. cx reads
 the agent and plugin versions from this extension when it reports the sign-in.
