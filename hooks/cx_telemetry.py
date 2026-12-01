@@ -30,6 +30,12 @@ cx's browser wait (LOGIN_WAIT) is over. The failures are sent, oldest first and 
 time in eventAttributes.failedAt, by the worker that sends the next authentication event. Failures
 are recorded only while the gate knows cx is unauthenticated: a signed-in cx reports its own.
 
+A `cx auth login --agent ...` that fails and cannot send its own event (a signed-out cx has no token)
+writes the failure to cx_failed_logins.json in this state directory instead. That covers the API-key
+login the developer runs in their own terminal, which the gate never sees. The next gate pass sends
+those failures too, with cx's reason and error code; a failure the gate also inferred for the same
+login is sent once.
+
 Sending the authentication event makes cx write the new session id into that same file. The worker
 records the file's mtime before and after its own send (cx_telemetry_cred.json, shared by every
 plugin), and credential_mtime() maps the "after" value back to "before", so the gate's credential
@@ -58,6 +64,7 @@ _LOG.propagate = False
 
 STATE_FILE = "cx_telemetry_state.json"
 CONTEXT_FILE = "cx_telemetry_context"
+CX_FAILED_LOGINS_FILE = "cx_failed_logins.json"  # written by cx, see the module docstring
 CONTEXT_TTL = 24 * 60 * 60  # refresh the agent/plugin versions once a day
 HOOK_VERSION_TIMEOUT = 3  # bound the local version probe on a cold scan
 CONTEXT_RETRY_AFTER = 60  # space out pre-login context writes while every tool call is blocked
@@ -74,8 +81,8 @@ AUTH_METHOD_OAUTH = "OAuth"
 AUTH_METHOD_APIKEY = os.environ.get("CX_TELEMETRY_AUTH_METHOD_APIKEY_LABEL", "APIKey")
 AUTH_STATUS_RESULT = "Authentication successful."
 AUTH_FAILURE_STATUS = "Failure"
-# Reason codes cx's own `cx auth login --agent ...` failure events use. The plugin never sees the
-# login's error, so the error code is always Unknown.
+# Reason codes cx's own `cx auth login --agent ...` failure events use. A failure the gate inferred has
+# no error to name, so its error code is Unknown.
 _LOGIN_FAILURE_REASONS = {
     AUTH_METHOD_OAUTH: "browser_authentication_failed",
     AUTH_METHOD_APIKEY: "api_key_authentication_failed",
@@ -141,7 +148,7 @@ def _path(state_dir, name):
     base = os.path.normpath(os.path.abspath(state_dir or ""))
     if not state_dir or not os.path.isdir(base):
         raise ValueError("telemetry state directory is not an existing directory")
-    if name not in (STATE_FILE, CONTEXT_FILE):
+    if name not in (STATE_FILE, CONTEXT_FILE, CX_FAILED_LOGINS_FILE):
         raise ValueError("unexpected telemetry state file name")
     return os.path.join(base, name)
 
@@ -379,9 +386,10 @@ def _is_number(value):
 def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, now=None,
                  agent_session_id="", agent_executable=""):
     """The gate passed (authenticated, scanner ready). Starts the detached worker when the
-    authentication event is due or the context file is stale; otherwise costs one read and one stat.
-    cred_mtime is the gate's (alias-resolved) credential mtime. Returns the worker mode started
-    ("auth", "context") or "" — for tests and logging."""
+    authentication event is due, failed logins wait to be sent, or the context file is stale;
+    otherwise costs one read and two stats. cred_mtime is the gate's (alias-resolved) credential
+    mtime. Returns the worker mode started ("auth", "failures", "context") or "" — for tests and
+    logging."""
     if disabled():
         return ""
     try:
@@ -400,15 +408,24 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
             else:
                 # Same credential as when cx looked unauthenticated: the backend was slow or
                 # unreachable, which the gate cannot tell apart from "unauthenticated". Not a login,
-                # and cx was signed in all along, so it reported any failed login itself.
-                for key in ("pending_login", "pending_cred", "pending_session", "failed_logins"):
+                # and cx was signed in all along, so it reported any failed login itself. The
+                # failures cx could not send (they carry its reason) still go out.
+                for key in ("pending_login", "pending_cred", "pending_session"):
                     state.pop(key, None)
+                kept = [f for f in _failed_logins(state, now) if "reason" in f]
+                if kept:
+                    state["failed_logins"] = kept
+                else:
+                    state.pop("failed_logins", None)
                 changed = True
         auth_due = login or not state.get("auth_sent")
         inflight = state.get("auth_inflight")
-        if auth_due and _is_number(inflight) and 0 <= now - inflight < AUTH_RETRY_AFTER:
+        auth_busy = _is_number(inflight) and 0 <= now - inflight < AUTH_RETRY_AFTER
+        if auth_due and auth_busy:
             auth_due = False  # a worker is sending now, or one failed recently: retry later
-        if not auth_due and _context_is_fresh(state_dir, now) \
+        # The authentication worker sends failed logins first; without one, they get their own worker.
+        failures_due = not auth_due and not auth_busy and _failures_pending(state_dir, state, now)
+        if not auth_due and not failures_due and _context_is_fresh(state_dir, now) \
                 and not _context_lacks_version(state_dir, agent_version):
             if changed:
                 _write_state(state_dir, state)
@@ -429,9 +446,12 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
             # after AUTH_RETRY_AFTER.
             state["auth_inflight"] = now
             changed = True
+        elif failures_due:
+            state["failures_inflight"] = now
+            changed = True
         if changed:
             _write_state(state_dir, state)
-        mode = "auth" if auth_due else "context"
+        mode = "auth" if auth_due else "failures" if failures_due else "context"
         _spawn_worker([mode] + args)
         return mode
     except Exception as e:
@@ -540,9 +560,10 @@ def _auth_base_command(cx_exe, client, agent_version, plugin_ver, status, status
     return cmd
 
 
-def failed_login_command(cx_exe, client, agent_version, plugin_ver, auth_method, failed_at):
-    reason = _LOGIN_FAILURE_REASONS.get(auth_method, "authentication_failed")
-    status_result = "Authentication failed. Reason: %s, Error Code: Unknown" % reason
+def failed_login_command(cx_exe, client, agent_version, plugin_ver, auth_method, failed_at, reason="",
+                         error_code=""):
+    reason = _safe(reason) or _LOGIN_FAILURE_REASONS.get(auth_method, "authentication_failed")
+    status_result = "Authentication failed. Reason: %s, Error Code: %s" % (reason, _safe(error_code) or "Unknown")
     cmd = _auth_base_command(cx_exe, client, agent_version, plugin_ver, AUTH_FAILURE_STATUS, status_result)
     attrs = []
     if auth_method in (AUTH_METHOD_OAUTH, AUTH_METHOD_APIKEY):
@@ -579,7 +600,7 @@ def _parse_args(argv):
 
 
 def worker_main(argv):
-    if not argv or argv[0] not in ("auth", "context", "hook-context"):
+    if not argv or argv[0] not in ("auth", "failures", "context", "hook-context"):
         return 0
     mode = argv[0]
     opts = _parse_args(argv[1:])
@@ -603,6 +624,8 @@ def worker_main(argv):
         write_context(state_dir, agent_ver, plugin_ver)
     except (OSError, ValueError) as e:
         _LOG.error("write_context failed: %s", type(e).__name__)
+    if mode == "failures":
+        send_failed_logins(state_dir, client, opts.get("cx", "cx"), agent_ver, plugin_ver)
     if mode == "auth":
         cx_exe = opts.get("cx", "cx")
         send_failed_logins(state_dir, client, cx_exe, agent_ver, plugin_ver)
@@ -653,26 +676,92 @@ def _failed_logins(state, now):
             if isinstance(f, dict) and _is_number(f.get("at")) and 0 <= now - f["at"] < FAILED_LOGIN_TTL]
 
 
+def _failures_pending(state_dir, state, now):
+    """True when failed logins wait to be sent and no failures worker started recently."""
+    started = state.get("failures_inflight")
+    if _is_number(started) and 0 <= now - started < AUTH_RETRY_AFTER:
+        return False
+    if _failed_logins(state, now):
+        return True
+    try:
+        return os.path.isfile(_path(state_dir, CX_FAILED_LOGINS_FILE))
+    except ValueError:
+        return False
+
+
+_CX_AUTH_METHODS = {"OAuth": AUTH_METHOD_OAUTH, "APIKey": AUTH_METHOD_APIKEY}
+
+
+def _claim_cx_failed_logins(state_dir):
+    """Take the failures cx wrote. The file is renamed first, so a login failing meanwhile starts a new
+    one instead of being lost."""
+    path = _path(state_dir, CX_FAILED_LOGINS_FILE)
+    claimed = "%s.%d.claim" % (path, os.getpid())
+    try:
+        os.replace(path, claimed)
+    except FileNotFoundError:
+        return []
+    try:
+        with open(claimed, "r", encoding="utf-8") as f:
+            raw = f.read(_MAX_STATE_BYTES + 1)
+    finally:
+        os.remove(claimed)
+    entries = json.loads(raw) if len(raw) <= _MAX_STATE_BYTES else []
+    failures = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not _is_number(entry.get("at")) \
+                or entry.get("method") not in _CX_AUTH_METHODS:
+            continue
+        failures.append({"method": _CX_AUTH_METHODS[entry["method"]], "at": entry["at"],
+                         "reason": _safe(entry.get("reason")), "errorCode": _safe(entry.get("errorCode"))})
+    return failures
+
+
+def _merge_cx_failed_logins(state_dir, now):
+    """Move the failures cx wrote into the state. A failure the gate inferred for the same login (it
+    saw the command just before cx ran it) is replaced by cx's, which names the reason and error."""
+    cx_failures = _claim_cx_failed_logins(state_dir)
+    if not cx_failures:
+        return
+    state = _read_state(state_dir)
+    failures = _failed_logins(state, now)
+    for failure in cx_failures:
+        inferred = next((f for f in failures if "reason" not in f and f.get("method") == failure["method"]
+                         and -_CLOCK_SKEW <= failure["at"] - f["at"] <= LOGIN_WAIT + _CLOCK_SKEW), None)
+        if inferred is not None:
+            failures.remove(inferred)
+        failures.append(failure)
+    failures.sort(key=lambda f: f["at"])
+    state["failed_logins"] = failures[-_MAX_FAILED_LOGINS:]
+    _write_state(state_dir, state)
+
+
 def send_failed_logins(state_dir, client, cx_exe, agent_ver, plugin_ver, now=None):
-    """Send the failed logins recorded while cx was unauthenticated, oldest first, and forget each one
-    cx accepted. Returns how many were sent."""
+    """Send the failed logins recorded while cx was unauthenticated and those cx could not send, oldest
+    first, and forget each one cx accepted. Returns how many were sent."""
     now = now or time.time()
+    try:
+        _merge_cx_failed_logins(state_dir, now)
+    except (OSError, ValueError) as e:
+        _LOG.error("reading the failed logins cx kept failed: %s", type(e).__name__)
     failures = _failed_logins(_read_state(state_dir), now)
     sent = []
     if failures and telemetry_supported(cx_exe):
         for failure in failures:
-            cmd = failed_login_command(cx_exe, client, agent_ver, plugin_ver, failure.get("method", ""), failure["at"])
+            cmd = failed_login_command(cx_exe, client, agent_ver, plugin_ver, failure.get("method", ""), failure["at"],
+                                       failure.get("reason", ""), failure.get("errorCode", ""))
             if _run_send(cmd) != 0:
                 break
             sent.append(failure["at"])
     try:
         state = _read_state(state_dir)
-        if "failed_logins" in state:
+        if "failed_logins" in state or "failures_inflight" in state:
+            state.pop("failures_inflight", None)
             remaining = [f for f in _failed_logins(state, now) if f["at"] not in sent]
             if remaining:
                 state["failed_logins"] = remaining
             else:
-                state.pop("failed_logins")
+                state.pop("failed_logins", None)
             _write_state(state_dir, state)
     except (OSError, ValueError) as e:
         _LOG.error("updating the failed logins failed: %s", type(e).__name__)
