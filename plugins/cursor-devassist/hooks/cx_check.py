@@ -279,7 +279,7 @@ def _auth_validate_cmd():
 
 def _telemetry_agent_label():
     label = cx_telemetry.agent_label(_TELEMETRY_CLIENT) if cx_telemetry is not None else ""
-    return label or "Cursor-cli"
+    return label or "Cursor-CLI"
 
 
 def _telemetry(fn_name, *args, **kwargs):

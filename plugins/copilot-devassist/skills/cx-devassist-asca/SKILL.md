@@ -335,6 +335,8 @@ do not retry it; continue to the summary.
 - `<count>` — how many findings ended Fixed or Partial fix.
 - `<severity>` — the highest severity among them: Critical, High, Medium, or Low.
 - `<ids>` — their `rule_id` values, comma-separated.
+  Use an id only if it contains nothing but letters, digits, `.`, `_`, `@`, `:`, `/`, `+` and `-`;
+  drop any other id, and when none is left drop `vulnerabilityId` and its placeholder.
 - `<agent-version>` and `<plugin-version>` — read the plugin's context file,
   `~/.checkmarx/agent-logs/copilot-cli/cx_telemetry_context` (on Windows,
   `%USERPROFILE%\.checkmarx\agent-logs\copilot-cli\cx_telemetry_context`), with your file-reading tool
