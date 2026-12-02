@@ -73,6 +73,7 @@ _CLOCK_SKEW = 5 * 60
 # out retries when the installed cx cannot send (too old), instead of a worker on every gate pass.
 AUTH_RETRY_AFTER = 30 * 60
 CRED_ALIAS_FILE = "cx_telemetry_cred.json"
+CAPABILITY_CACHE_FILE = "cx_login_capability.json"
 _MAX_CRED_ALIASES = 5
 PLUGIN_TYPE = "CLI"
 
@@ -535,10 +536,60 @@ def telemetry_supported(cx_exe):
     return code == 0 and "--event-attributes" in out and "--agent-version" in out
 
 
+def _cx_fingerprint(cx_exe):
+    """[path, size, mtime] of the cx binary, or None unless cx_exe is an existing file."""
+    try:
+        if not os.path.isfile(cx_exe):
+            return None
+        stat = os.stat(cx_exe)
+        return [os.path.abspath(cx_exe), stat.st_size, stat.st_mtime]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _capability_cache_path():
+    base = _cx_config_dir()
+    if not os.path.isdir(base):
+        raise ValueError("cx config directory does not exist")
+    return os.path.join(base, CAPABILITY_CACHE_FILE)
+
+
+def _cached_login_capability(fingerprint):
+    """The remembered answer for this exact cx binary, or None when there is none."""
+    try:
+        with open(_capability_cache_path(), "r", encoding="utf-8") as f:
+            raw = f.read(_MAX_STATE_BYTES + 1)
+        entry = json.loads(raw) if len(raw) <= _MAX_STATE_BYTES else {}
+    except (OSError, ValueError):
+        return None
+    if isinstance(entry, dict) and entry.get("fingerprint") == fingerprint \
+            and isinstance(entry.get("supported"), bool):
+        return entry["supported"]
+    return None
+
+
+def _store_login_capability(fingerprint, supported):
+    try:
+        _write_atomic(_capability_cache_path(),
+                      json.dumps({"fingerprint": fingerprint, "supported": supported}))
+    except (OSError, ValueError) as e:
+        _LOG.error("storing the login capability failed: %s", type(e).__name__)
+
+
 def login_sends_auth_telemetry(cx_exe, timeout=15):
-    """Check whether cx owns authentication events for explicit CLI logins."""
+    """Check whether cx owns authentication events for explicit CLI logins. The answer is kept per cx
+    binary (path, size, mtime), so a deny does not run `cx auth login --help` every time; a help call
+    that did not complete is never kept."""
+    fingerprint = _cx_fingerprint(cx_exe)
+    if fingerprint is not None:
+        cached = _cached_login_capability(fingerprint)
+        if cached is not None:
+            return cached
     code, out = _run((cx_exe, "auth", "login", "--help"), timeout=timeout)
-    return code == 0 and "sends authentication telemetry" in out
+    supported = code == 0 and "sends authentication telemetry" in out
+    if fingerprint is not None and code == 0:
+        _store_login_capability(fingerprint, supported)
+    return supported
 
 
 def login_metadata_flags(cx_exe, timeout=3):
@@ -609,6 +660,15 @@ def worker_main(argv):
         return 0
     if mode == "hook-context" and (disabled() or _context_is_fresh(state_dir)):
         return 0
+    if mode == "hook-context":
+        # Without a writable state dir the context file can never be written, and every scan hook would
+        # otherwise pay for the version probe again.
+        try:
+            os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        except OSError:
+            return 0
+        if not os.access(state_dir, os.W_OK):
+            return 0
     version_timeout = HOOK_VERSION_TIMEOUT if mode == "hook-context" else 10
     version_options = {"timeout": version_timeout}
     if client == "copilot-vscode" and opts.get("agent-executable"):

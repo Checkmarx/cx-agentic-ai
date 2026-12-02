@@ -647,5 +647,88 @@ class SendTest(_TempDirs):
         self.assertEqual(cx_telemetry.worker_main(["other"]), 0)
 
 
+@unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
+class LoginCapabilityCacheTest(_TempDirs):
+    HELP = "Use --apikey. A successful login with a supported --agent sends authentication telemetry."
+
+    def setUp(self):
+        super().setUp()
+        self.exe = os.path.normpath(os.path.abspath(os.path.join(self.dir, "cx-test-binary")))
+        self.write_binary("binary")
+
+    def write_binary(self, text):
+        target = os.path.normpath(os.path.abspath(self.exe))
+        if os.path.dirname(target) != os.path.normpath(os.path.abspath(self.dir)):
+            raise ValueError("test binary must stay inside the temp state dir")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def probe(self, result):
+        with mock.patch.object(cx_telemetry, "_run", return_value=result) as run:
+            return cx_telemetry.login_sends_auth_telemetry(self.exe), run
+
+    def test_a_completed_help_call_is_remembered_for_the_same_binary(self):
+        supported, first = self.probe((0, self.HELP))
+        self.assertTrue(supported)
+        first.assert_called_once()
+        supported, second = self.probe((0, "no telemetry here"))
+        self.assertTrue(supported, "the earlier answer is reused")
+        second.assert_not_called()
+
+    def test_an_unsupported_answer_is_remembered_too(self):
+        self.assertFalse(self.probe((0, "usage only"))[0])
+        supported, run = self.probe((0, self.HELP))
+        self.assertFalse(supported)
+        run.assert_not_called()
+
+    def test_a_help_call_that_did_not_complete_is_never_kept(self):
+        self.assertFalse(self.probe((None, ""))[0])
+        supported, run = self.probe((0, self.HELP))
+        self.assertTrue(supported)
+        run.assert_called_once()
+
+    def test_a_changed_binary_is_probed_again(self):
+        self.assertFalse(self.probe((0, "usage only"))[0])
+        self.write_binary("a different, larger binary")
+        supported, run = self.probe((0, self.HELP))
+        self.assertTrue(supported)
+        run.assert_called_once()
+
+    def test_a_bare_command_name_is_not_cached(self):
+        with mock.patch.object(cx_telemetry, "_run", return_value=(0, self.HELP)) as run:
+            self.assertTrue(cx_telemetry.login_sends_auth_telemetry("cx"))
+            self.assertTrue(cx_telemetry.login_sends_auth_telemetry("cx"))
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.cxdir, cx_telemetry.CAPABILITY_CACHE_FILE)))
+
+    def test_an_unreadable_cache_falls_back_to_the_help_call(self):
+        cache = os.path.normpath(os.path.join(self.cxdir, cx_telemetry.CAPABILITY_CACHE_FILE))
+        with open(cache, "w", encoding="utf-8") as f:
+            f.write("not json")
+        supported, run = self.probe((0, self.HELP))
+        self.assertTrue(supported)
+        run.assert_called_once()
+
+
+@unittest.skipUnless(_SHIPPED, "no plugin ships cx_telemetry.py on this branch")
+class HookContextWorkerTest(_TempDirs):
+    ARGS = ["hook-context", "--client", "claude"]
+
+    def test_an_unusable_state_dir_skips_the_version_probe(self):
+        with mock.patch.object(cx_telemetry.os, "makedirs", side_effect=OSError("read-only")), \
+                mock.patch.object(cx_telemetry, "detect_agent_version") as probe:
+            self.assertEqual(cx_telemetry.worker_main(self.ARGS + ["--state-dir", self.dir]), 0)
+        probe.assert_not_called()
+
+    def test_a_usable_state_dir_still_writes_the_context(self):
+        with mock.patch.object(cx_telemetry, "detect_agent_version", return_value="2.1.4"), \
+                mock.patch.object(cx_telemetry, "plugin_version", return_value="1.0.4"):
+            self.assertEqual(cx_telemetry.worker_main(self.ARGS + ["--state-dir", self.dir]), 0)
+        context = os.path.normpath(os.path.join(self.dir, cx_telemetry.CONTEXT_FILE))
+        with open(context, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), [
+                "CX_AGENT_VERSION=2.1.4", "CX_PLUGIN_VERSION=1.0.4", "CX_PLUGIN_TYPE=CLI"])
+
+
 if __name__ == "__main__":
     unittest.main()
