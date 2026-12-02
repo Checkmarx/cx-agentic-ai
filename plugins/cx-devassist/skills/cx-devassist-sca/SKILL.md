@@ -287,6 +287,8 @@ do not retry it; continue to the summary.
   Medium, or Low.
 - `<ids>` — the CVEs the fixes resolved, and `<PackageName>@<PackageVersion>` for each malicious
   package replaced or removed, comma-separated.
+  Use an id only if it contains nothing but letters, digits, `.`, `_`, `@`, `:`, `/`, `+` and `-`;
+  drop any other id, and when none is left drop `vulnerabilityId` and its placeholder.
 - `<agent-version>` and `<plugin-version>` — read the plugin's context file,
   `~/.checkmarx/agent-logs/claude/cx_telemetry_context` (on Windows,
   `%USERPROFILE%\.checkmarx\agent-logs\claude\cx_telemetry_context`), with your file-reading tool and
