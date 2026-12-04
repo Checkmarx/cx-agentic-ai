@@ -34,6 +34,10 @@ The plugin exposes three scan surfaces; pick by the target, and ask if it is amb
 A bare "scan this file" refers to whatever file is in context: a manifest/lockfile → this skill; source
 code → `cx-devassist-asca`. If it is unclear which, ask the user.
 
+## Severity threshold (check first)
+
+Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`), report and remediate only vulnerable packages with at least one CVE at or above that severity. A missing file, a missing key, a blank or an invalid value means `high` (Critical and High only). Leave packages below the threshold untouched: do not call the MCP for them and do not report them as fixed. **Malicious packages are never filtered out, whatever the threshold.** The write hook applies the same threshold, so every package in a hook deny is already at or above it. This setting never blocks a hook.
+
 ## Prerequisites
 
 - Checkmarx `cx` CLI installed. On a first-install session `cx` is in the **canonical store** but not

@@ -141,6 +141,28 @@ configured, sensible defaults are applied.
 | `CX_REQUIRE_CHECKSUM=1` | Make `cx-bootstrap.sh` refuse to install an asset it can't checksum-verify. |
 | `CX_ALLOW_UNSCANNED=1` | Enables an audited emergency bypass that runs the action without scanning and records the action in the audit log. |
 
+### Severity threshold
+
+By default the gate blocks, and the skills report and fix, only **Critical** and **High** findings
+(ASCA, KICS, SCA). To change it, add one line to `~/.checkmarx/cx-onboarding.properties`
+(Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`; create the file if it does not exist):
+
+```properties
+cx_severity_threshold=medium
+```
+
+| Value | Blocks |
+|---|---|
+| *(not set)*, blank, invalid, `high` | Critical, High |
+| `critical` | Critical |
+| `medium` | Critical, High, Medium |
+| `low` | Critical, High, Medium, Low |
+
+The `cx` CLI reads the file on every hook call, so a change applies to the next write. Malicious
+packages are always blocked. The plugin's bundled `config/cx-onboarding.properties` is **not** read for
+this setting, and the file is shared with the other Checkmarx plugins on the machine. Needs a `cx` build
+with Codex severity-threshold support; an older `cx` blocks at every severity.
+
 ## Triggering Scans
 
 Checkmarx Realtime scanners run automatically on every `apply_patch` call and Checkmarx MCP tool call
