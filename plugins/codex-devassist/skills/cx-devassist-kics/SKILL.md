@@ -33,6 +33,10 @@ Pick by the target, and ask if it is ambiguous:
 A bare "scan this file" refers to whatever file is in context: an IaC file → this skill; source code →
 `cx-devassist-asca`; a manifest/lockfile → `cx-devassist-sca`. If it is unclear which, ask the user.
 
+## Severity threshold (check first)
+
+Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`), report and remediate only findings at or above that severity. A missing file, a missing key, a blank or an invalid value means `high` (Critical and High only). Leave findings below the threshold untouched: do not call the MCP for them and do not report them as fixed. The write hook applies the same threshold, so every finding in a hook deny is already at or above it. This setting never blocks a hook.
+
 ## Prerequisites
 
 - Checkmarx `cx` CLI installed. On a first-install session `cx` is in the **canonical store** but not
