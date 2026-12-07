@@ -7,24 +7,21 @@
 # Host rule (same as cx_check.py's _in_vscode). The terminal `claude` CLI and the Claude Code VS Code
 # extension run THIS plugin from the same ~/.claude/plugins folder, so CLAUDE_PLUGIN_ROOT cannot tell them
 # apart; Claude Code's own environment can:
-#   1. CLAUDE_CODE_ENTRYPOINT must be "claude-vscode" (the VS Code extension). "cli", unset, or anything
-#      else (sdk-*, claude-desktop, mcp, ...) is not VS Code.
-#   2. CLAUDE_CODE_EXECPATH — the native binary the extension runs — must sit inside VS Code's OWN
-#      extensions folder (~/.vscode/extensions or ~/.vscode-insiders/extensions). VS Code forks (Cursor,
-#      Windsurf, ...) report the same entrypoint but keep their extensions elsewhere, so they are never
-#      VS Code: a fork must not read the file the VS Code extension writes.
+#   CLAUDE_CODE_ENTRYPOINT must be "claude-vscode" (the VS Code extension). "cli", unset, or anything
+#   else (sdk-*, claude-desktop, mcp, ...) is not VS Code.
 # Never keyed off TERM_PROGRAM / VSCODE_*: the integrated terminal inherits those, so a `claude` started
 # there would look like VS Code.
+#
+# CLAUDE_CODE_EXECPATH is NOT used to tell VS Code forks (Cursor, Windsurf, ...) apart from real VS Code:
+# a hook process never receives that variable at all — only the top-level `claude` process does — so
+# requiring it made this always return 1 (not VS Code) from a hook. The fork side effect this accepts: a
+# user who disables Self-Healing in real VS Code only stays off by default in a fork too, since a fork
+# never writes ~/.checkmarx/cx-onboarding-ide.properties itself.
 
 # 0 when this hook runs inside the Claude Code VS Code extension, else 1.
 cx_in_vscode() {
     _cxide_entry=$(printf '%s' "${CLAUDE_CODE_ENTRYPOINT:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' \t')
-    [ "$_cxide_entry" = claude-vscode ] || return 1
-    _cxide_exec=$(printf '%s' "${CLAUDE_CODE_EXECPATH:-}" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
-    case "$_cxide_exec" in
-        */.vscode/extensions/anthropic.claude-code-* | */.vscode-insiders/extensions/anthropic.claude-code-*) return 0 ;;
-    esac
-    return 1
+    [ "$_cxide_entry" = claude-vscode ]
 }
 
 # 0 (Self-Healing OFF) unless ~/.checkmarx/cx-onboarding-ide.properties is VALID (exists, readable, <= 8 KB,

@@ -56,10 +56,13 @@ extension's **Checkmarx Self-Healing** setting, which the extension writes to
 `claude` CLI never reads this file and is unchanged, including `claude` started in VS Code's integrated
 terminal.
 
-- VS Code detection: `CLAUDE_CODE_ENTRYPOINT=claude-vscode` **and** `CLAUDE_CODE_EXECPATH` inside VS Code's
-  own extensions folder (`~/.vscode/extensions` or `~/.vscode-insiders/extensions`). A VS Code fork
-  (Cursor, Windsurf, ...) reports the same entrypoint from its own folder and is never treated as VS Code.
-  `CLAUDE_PLUGIN_ROOT`, `TERM_PROGRAM` and `VSCODE_*` are not used.
+- VS Code detection: `CLAUDE_CODE_ENTRYPOINT=claude-vscode` alone. `CLAUDE_CODE_EXECPATH` is not used: a
+  hook process (`PreToolUse`, `PostToolUse`, ...) is never given that variable — only the top-level
+  `claude` process is — so requiring it made detection always report "not VS Code" from a hook. The
+  accepted side effect is that a VS Code fork (Cursor, Windsurf, ...), which reports the same entrypoint,
+  is now treated the same as real VS Code; it still never writes
+  `~/.checkmarx/cx-onboarding-ide.properties` itself. `CLAUDE_PLUGIN_ROOT`, `TERM_PROGRAM` and `VSCODE_*`
+  are not used.
 - Self-Healing is OFF by default in VS Code: with no valid file, or no `cx_self_healing_enabled=true` in it
   (the extension's **Enable Self-Healing** setting), the file-write gate
   (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) allows at once, before the bootstrap, cx, version, auth and

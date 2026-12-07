@@ -1583,24 +1583,22 @@ _FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
 # The terminal CLI and the VS Code extension run this plugin from the same ~/.claude/plugins folder, so
 # CLAUDE_PLUGIN_ROOT cannot tell them apart; Claude Code's own environment can. Kept in step with
 # hooks/_cx_ide_host.sh and ast-cli's hostenv.ClaudeHost.
+#
+# CLAUDE_CODE_EXECPATH is NOT used to tell VS Code forks (Cursor, Windsurf, ...) apart from real VS Code:
+# a hook process (PreToolUse, PostToolUse, ...) never receives that variable at all — only the top-level
+# `claude` process does — so requiring it made _in_vscode() always return False from a hook, regardless of
+# which editor the extension actually runs in. The fork side effect this accepts: a user who disables
+# Self-Healing in real VS Code only (never ticking it in a fork) stays off by default in the fork too,
+# since the fork never writes ~/.checkmarx/cx-onboarding-ide.properties itself.
 _CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
-_CLAUDE_VSCODE_EXT_DIRS = (
-    "/.vscode/extensions/anthropic.claude-code-",
-    "/.vscode-insiders/extensions/anthropic.claude-code-",
-)
 
 
 def _in_vscode(environ=None):
     """True when this hook runs inside the Claude Code VS Code extension: CLAUDE_CODE_ENTRYPOINT is
-    "claude-vscode" AND CLAUDE_CODE_EXECPATH is inside VS Code's own extensions folder. A VS Code fork
-    (Cursor, Windsurf, ...) reports the same entrypoint from its own folder and is NOT VS Code. Never
-    TERM_PROGRAM / VSCODE_* — the integrated terminal sets those. NEVER raises."""
+    "claude-vscode". Never TERM_PROGRAM / VSCODE_* — the integrated terminal sets those. NEVER raises."""
     try:
         environ = os.environ if environ is None else environ
-        if (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower() != _CLAUDE_VSCODE_ENTRYPOINT:
-            return False
-        exec_path = (environ.get("CLAUDE_CODE_EXECPATH") or "").replace("\\", "/").lower()
-        return any(d in exec_path for d in _CLAUDE_VSCODE_EXT_DIRS)
+        return (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower() == _CLAUDE_VSCODE_ENTRYPOINT
     except Exception:
         return False
 

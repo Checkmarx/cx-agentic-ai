@@ -1,11 +1,16 @@
 """Tests for "Checkmarx Self-Healing in VS Code" in the Claude Code plugin (cx-devassist).
 
 Claude Code in the VS Code extension loads the same plugin as the terminal `claude` CLI and runs the same
-hooks, from the same ~/.claude/plugins folder. Covered here: VS Code host detection (CLAUDE_CODE_ENTRYPOINT
-plus the extension's own path; VS Code forks and the terminal are never VS Code), the IDE state file
+hooks, from the same ~/.claude/plugins folder. Covered here: VS Code host detection
+(CLAUDE_CODE_ENTRYPOINT=claude-vscode alone; the terminal is never VS Code), the IDE state file
 (~/.checkmarx/cx-onboarding-ide.properties) validity rules, Self-Healing OFF -> the file-write gate allows
 before any readiness check while the Checkmarx MCP gate keeps running, the terminal staying unchanged, and
 the shell stages (hooks/_cx_ide_host.sh, hooks/cx_run.sh).
+
+CLAUDE_CODE_EXECPATH is not read: a hook process never receives it (only the top-level `claude` process
+does), so it cannot distinguish real VS Code from a fork (Cursor, Windsurf, ...) at the hook. A fork is
+therefore now treated the same as real VS Code by entrypoint alone; the accepted side effect is that it
+may read ~/.checkmarx/cx-onboarding-ide.properties, which only the real VS Code extension writes.
 
 Dependency-free (stdlib unittest). Run from the repo root:
     python -m unittest discover -s tests -t tests -p test_cx_check_claude_vscode_self_healing.py -v
@@ -53,20 +58,13 @@ _BASH = shutil.which("bash")
 _IDE_ON = "cx_schema_version=1\ncx_self_healing_enabled=true\n"
 _IDE_OFF = "cx_schema_version=1\ncx_self_healing_enabled=false\n"
 
-# CLAUDE_CODE_EXECPATH values as the Claude Code VS Code extension reports them (read from a live session).
-_EXEC_VSCODE = (r"C:\Users\u\.vscode\extensions\anthropic.claude-code-2.1.332-win32-x64"
-                r"\resources\native-binary\claude.exe")
-_EXEC_VSCODE_INSIDERS = ("/home/u/.vscode-insiders/extensions/anthropic.claude-code-2.1.332-linux-x64"
-                         "/resources/native-binary/claude")
-_EXEC_CURSOR = (r"C:\Users\u\.cursor\extensions\anthropic.claude-code-2.1.332-win32-x64"
-                r"\resources\native-binary\claude.exe")
-_EXEC_WINDSURF = "/home/u/.windsurf/extensions/anthropic.claude-code-2.1.332-linux-x64/resources/native-binary/claude"
-_EXEC_CUSTOM = "/opt/ext/anthropic.claude-code-2.1.332-linux-x64/resources/native-binary/claude"
-
-# The hook environment Claude Code gives the plugin inside VS Code, and in a terminal.
-_VSCODE_ENV = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE}
-_CLI_ENV = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE}
-_CURSOR_ENV = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_CURSOR}
+# The hook environment Claude Code gives the plugin inside VS Code, and in a terminal. A hook process
+# never receives CLAUDE_CODE_EXECPATH (only the top-level `claude` process does), so it is not part of
+# host detection; it is included here only to prove it is ignored.
+_VSCODE_ENV = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
+_CLI_ENV = {"CLAUDE_CODE_ENTRYPOINT": "cli"}
+# A VS Code fork reports the same entrypoint and is now treated the same as real VS Code (see module docstring).
+_CURSOR_ENV = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
 
 
 def claude(tool, tool_input):
@@ -138,32 +136,29 @@ class _IdeHome(unittest.TestCase):
 # --- host detection ------------------------------------------------------------------------------
 
 class HostDetection(unittest.TestCase):
-    def test_vscode_extension_paths(self):
-        for exe in (_EXEC_VSCODE, _EXEC_VSCODE_INSIDERS,
-                    "/Users/u/.vscode/extensions/anthropic.claude-code-2.1.332-darwin-arm64/resources/native-binary/claude"):
-            self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode",
-                                                 "CLAUDE_CODE_EXECPATH": exe}), exe)
+    def test_vscode_entrypoint_is_vscode(self):
+        self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}))
 
     def test_entrypoint_is_trimmed_and_case_insensitive(self):
-        self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": " Claude-VSCode ",
-                                             "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE}))
+        self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": " Claude-VSCode "}))
 
     def test_terminal_and_other_entrypoints_are_not_vscode(self):
         for entry in ("cli", "sdk-ts", "sdk-py", "claude-desktop", "mcp", "", None):
-            env = {"CLAUDE_CODE_EXECPATH": _EXEC_VSCODE}
+            env = {}
             if entry is not None:
                 env["CLAUDE_CODE_ENTRYPOINT"] = entry
             self.assertFalse(cx_check._in_vscode(env), entry)
 
-    def test_vscode_forks_and_custom_folders_are_not_vscode(self):
-        for exe in (_EXEC_CURSOR, _EXEC_WINDSURF, _EXEC_CUSTOM, "",
-                    r"C:\Users\u\.vscode\extensions\someone.other-1.0.0\claude.exe"):
-            self.assertFalse(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode",
-                                                  "CLAUDE_CODE_EXECPATH": exe}), exe)
+    def test_execpath_is_not_a_signal(self):
+        # A hook process never receives CLAUDE_CODE_EXECPATH; it must not affect the result either way.
+        self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode",
+                                             "CLAUDE_CODE_EXECPATH": ""}))
+        self.assertTrue(cx_check._in_vscode({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode",
+                                             "CLAUDE_CODE_EXECPATH": r"C:\Users\u\.cursor\extensions\x"}))
 
     def test_vscode_terminal_env_vars_are_ignored(self):
         env = {"TERM_PROGRAM": "vscode", "VSCODE_PID": "123", "VSCODE_IPC_HOOK": "x",
-               "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE}
+               "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.assertFalse(cx_check._in_vscode(env))
 
     def test_plugin_root_is_not_a_signal(self):
@@ -255,11 +250,6 @@ class SelfHealingOff(_IdeHome):
             raw, _p, code = self.gate(claude(tool, payload), env=_VSCODE_ENV)
             self.assertEqual((raw, code), ("", 0), tool)
 
-    def test_off_allows_insiders(self):
-        self.write_ide(_IDE_OFF)
-        env = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE_INSIDERS}
-        self.assertEqual(self.gate(write_py(), env=env)[::2], ("", 0))
-
     def test_off_skips_every_readiness_check(self):
         self.write_ide(_IDE_OFF)
         calls = []
@@ -289,11 +279,12 @@ class SelfHealingOff(_IdeHome):
         self.assertEqual(code, 2, raw)
         self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_off_does_not_affect_a_vscode_fork(self):
+    def test_off_also_stands_down_a_vscode_fork(self):
+        # A fork reports the same entrypoint as real VS Code and a hook cannot tell them apart (see
+        # module docstring); this is the accepted side effect, not the terminal/CLI behaviour.
         self.write_ide(_IDE_OFF)
-        raw, parsed, code = self.gate(write_py(), env=_CURSOR_ENV)
-        self.assertEqual(code, 2, raw)
-        self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+        raw, _parsed, code = self.gate(write_py(), env=_CURSOR_ENV)
+        self.assertEqual((raw, code), ("", 0))
 
     def test_off_with_no_claude_environment_still_gates(self):
         self.write_ide(_IDE_OFF)
@@ -357,14 +348,10 @@ class IdeHostHelper(_ShellHome):
     def test_in_vscode_matches_python(self):
         cases = [
             _VSCODE_ENV,
-            {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE_INSIDERS},
-            {"CLAUDE_CODE_ENTRYPOINT": " Claude-VSCode ", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE},
+            {"CLAUDE_CODE_ENTRYPOINT": " Claude-VSCode "},
             _CLI_ENV,
             _CURSOR_ENV,
-            {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_WINDSURF},
-            {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_CUSTOM},
-            {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"},
-            {"CLAUDE_CODE_EXECPATH": _EXEC_VSCODE},
+            {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": r"C:\Users\u\.cursor\extensions\x"},
             {"TERM_PROGRAM": "vscode", "VSCODE_PID": "1"},
             {},
         ]
@@ -424,12 +411,6 @@ class CxRunSh(_ShellHome):
         self.assertEqual((code, out), (0, ""))
         self.assertFalse(self.called())
 
-    def test_off_vscode_insiders_skips_cx_on_file_write(self):
-        self.write_ide(_IDE_OFF)
-        env = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_EXECPATH": _EXEC_VSCODE_INSIDERS}
-        self.assertEqual(self.run_cx("claude-pre-file-write", json.dumps(write_py()), **env), (0, ""))
-        self.assertFalse(self.called())
-
     def test_off_vscode_still_runs_cx_for_the_mcp_gate(self):
         self.write_ide(_IDE_OFF)
         self.run_cx("claude-pre-tool-use", json.dumps(mcp_call()), **_VSCODE_ENV)
@@ -447,10 +428,12 @@ class CxRunSh(_ShellHome):
         self.assertTrue(self.called())
         self.assertEqual(json.loads(self.stdin_seen()), write_py())
 
-    def test_off_vscode_fork_still_runs_cx(self):
+    def test_off_vscode_fork_is_also_skipped(self):
+        # A fork reports the same entrypoint as real VS Code and the shell stage cannot tell them apart.
         self.write_ide(_IDE_OFF)
-        self.run_cx("claude-pre-file-write", json.dumps(write_py()), **_CURSOR_ENV)
-        self.assertTrue(self.called())
+        code, out = self.run_cx("claude-pre-file-write", json.dumps(write_py()), **_CURSOR_ENV)
+        self.assertEqual((code, out), (0, ""))
+        self.assertFalse(self.called())
 
     def test_off_without_claude_environment_still_runs_cx(self):
         self.write_ide(_IDE_OFF)
