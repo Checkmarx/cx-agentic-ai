@@ -53,6 +53,25 @@ case "$(uname -s 2>/dev/null)" in
     *)                        _CX_WINDOWS=0 ;;
 esac
 
+# VS Code "Checkmarx Self-Healing" unticked → in the Claude Code VS Code extension this plugin does NOTHING
+# on a file write: the native file-write scan exits 0 without running cx (same rules as cx_check.py's
+# _in_vscode / _ide_self_healing_disabled). Only `hooks claude-pre-file-write` stands down: the MCP gate
+# (claude-pre-tool-use), the Stop hook and everything else run as before, and the terminal `claude` CLI
+# never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
+# (broken install) leaves Self-Healing ON — the earlier behaviour.
+case "${1:-} ${2:-}" in
+    "hooks claude-pre-file-write")
+        if [ -f "$_CXRUN_DIR/_cx_ide_host.sh" ]; then
+            # shellcheck source=_cx_ide_host.sh
+            . "$_CXRUN_DIR/_cx_ide_host.sh"
+            if cx_in_vscode && cx_ide_self_healing_off; then
+                cat >/dev/null 2>&1
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
 # Absolute path of cx in the canonical per-OS store, if present and runnable — matching cx_check.py's
 # _canonical_cx EXACTLY. Windows: %LOCALAPPDATA%\Checkmarx\cx\cx.exe, falling back to
 # %USERPROFILE%\AppData\Local (what expanduser("~") resolves to) then $HOME\AppData\Local. Unix:

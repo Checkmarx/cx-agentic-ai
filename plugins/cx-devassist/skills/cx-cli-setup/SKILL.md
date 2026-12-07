@@ -17,6 +17,10 @@ Resources); this router is the spine.
 - The developer explicitly runs `/cx-cli-setup` to reconfigure or reauthenticate
 - The plugin detected expired credentials and needs a re-auth step
 
+## VS Code Self-Healing (check first)
+
+Only when you are running in **VS Code** (the Claude Code VS Code extension: the environment variable `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode` and `CLAUDE_CODE_EXECPATH` is inside `~/.vscode/extensions/` or `~/.vscode-insiders/extensions/` — not the terminal `claude` CLI, including `claude` started in VS Code's integrated terminal, and not a VS Code fork such as Cursor or Windsurf; check both with your shell tool, e.g. `echo "$CLAUDE_CODE_ENTRYPOINT $CLAUDE_CODE_EXECPATH"`): read `~/.checkmarx/cx-onboarding-ide.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding-ide.properties`), which the Checkmarx VS Code extension writes. If it contains `cx_self_healing_enabled=false` (also `0`/`no`/`off`/`disabled`) and its `cx_schema_version` is absent or `1`, the user has turned Checkmarx Self-Healing off in VS Code settings: **do not install, upgrade or authenticate cx**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code settings, then stop. Self-Healing is off by default: a missing file, a missing key or another `cx_schema_version` also means it is off — stop the same way. Only a file that sets `cx_self_healing_enabled` to `true` means enabled — continue. In the terminal `claude` CLI skip this step: it never reads that file.
+
 ## Phase 0 — Assess Current State
 
 Run both checks to decide where to enter:
