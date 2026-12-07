@@ -246,11 +246,12 @@ default, and only available while signed in) decides whether the plugin acts ins
 - **No Checkmarx VS Code extension installed:** no file is written, so Self-Healing stays off in VS Code; the plugin behaves as it does in the terminal only there.
 
 The extension tells the plugin through `~/.checkmarx/cx-onboarding-ide.properties`. The plugin only reads
-it when it runs inside the Claude Code VS Code extension (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`, with the
-extension installed under `~/.vscode/extensions` or `~/.vscode-insiders/extensions`). The terminal `claude`
-CLI — including one started in VS Code's integrated terminal — and VS Code forks such as Cursor never read
-it. Self-Healing is off by default: a missing, unreadable, oversized or unknown-version file, or a file
-without `cx_self_healing_enabled`, means it is off.
+it when it runs inside the Claude Code VS Code extension (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`). The
+terminal `claude` CLI — including one started in VS Code's integrated terminal — never reads it. A VS Code
+fork such as Cursor or Windsurf reports the same entrypoint and is treated the same as real VS Code here,
+since a hook process is never given the extension's own install path to tell them apart. Self-Healing is
+off by default: a missing, unreadable, oversized or unknown-version file, or a file without
+`cx_self_healing_enabled`, means it is off.
 
 ## Prerequisites
 
