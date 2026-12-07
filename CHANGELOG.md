@@ -75,6 +75,21 @@ terminal.
   threshold in the native scan and to label telemetry `Claude-VSCode`; without it the plugin's own
   stand-down still works.
 
+#### Added — Checkmarx Self-Healing setting for Claude Code in JetBrains IDEs (AST-197342)
+
+The same setting now applies to Claude Code hosted by a JetBrains IDE, read from
+`~/.checkmarx/cx-onboarding-jetbrains.properties` (a separate file from the VS Code one, so the two IDEs
+never overwrite each other). Same schema and same rules: off by default, and when off the plugin does
+nothing (file-write and Checkmarx MCP hooks allow at once, `cx_run.sh` skips the native scans, skills stop
+with a one-line notice).
+
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat` with `CLAUDE_CODE_ENTRYPOINT=sdk-*`.
+- JetBrains terminal: `CLAUDE_CODE_ENTRYPOINT=cli` with `TERMINAL_EMULATOR` containing `JetBrains`, and not
+  started from a VS Code terminal (`TERM_PROGRAM=vscode`).
+- **Behaviour change:** `claude` started in a JetBrains IDE's integrated terminal is now a JetBrains host,
+  so without the Checkmarx JetBrains plugin's file it is off by default. The standalone `claude` CLI outside
+  a JetBrains or VS Code host is unchanged.
+
 ---
 
 ### Changed in cx-devassist for Copilot (copilot-devassist) — Unreleased

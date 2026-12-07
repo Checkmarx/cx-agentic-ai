@@ -1,5 +1,5 @@
-# _cx_ide_host.sh — VS Code host detection and the VS Code "Checkmarx Self-Healing" switch, for the
-# shell stage (cx_run.sh). POSIX sh; sourced, never executed.
+# _cx_ide_host.sh — VS Code and JetBrains host detection and each IDE's "Checkmarx Self-Healing" switch, for
+# the shell stage (cx_run.sh). POSIX sh; sourced, never executed.
 #
 # The SAME rules as cx_check.py (_in_vscode / _load_ide_config / _ide_self_healing_disabled),
 # kept cheap enough to run on every hook: one case match, and the IDE file is only parsed when it exists.
@@ -24,19 +24,62 @@ cx_in_vscode() {
     [ "$_cxide_entry" = claude-vscode ]
 }
 
+# 0 when this hook runs inside a JetBrains IDE (same rule as cx_check.py's _in_jetbrains), else 1:
+#   * AI chat (Claude Agent over ACP): IJ_MCP_LAUNCH_ORIGIN=air-chat with an sdk-* CLAUDE_CODE_ENTRYPOINT.
+#   * integrated terminal: a JetBrains TERMINAL_EMULATOR (JetBrains-JediTerm) with the `cli` entrypoint, and
+#     not a VS Code terminal (TERM_PROGRAM=vscode vetoes it: VS Code started from a JetBrains terminal
+#     inherits TERMINAL_EMULATOR).
+# CLAUDE_CODE_ENTRYPOINT alone never decides. The standalone `claude` CLI is not JetBrains.
+cx_in_jetbrains() {
+    _cxide_entry=$(printf '%s' "${CLAUDE_CODE_ENTRYPOINT:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' \t')
+    _cxide_origin=$(printf '%s' "${IJ_MCP_LAUNCH_ORIGIN:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' \t')
+    case "$_cxide_origin" in
+        air-chat)
+            case "$_cxide_entry" in
+                sdk*) return 0 ;;
+            esac
+            ;;
+    esac
+    [ "$_cxide_entry" = cli ] || return 1
+    _cxide_emulator=$(printf '%s' "${TERMINAL_EMULATOR:-}" | tr '[:upper:]' '[:lower:]')
+    case "$_cxide_emulator" in
+        *jetbrains*) ;;
+        *) return 1 ;;
+    esac
+    _cxide_term=$(printf '%s' "${TERM_PROGRAM:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' \t')
+    [ "$_cxide_term" != vscode ]
+}
+
+# Sets _cxide_name to the IDE file NAME for this hook's host and returns 0, or returns 1 when the hook is in
+# neither VS Code nor a JetBrains IDE (the standalone CLI, a VS Code fork, ...): then no file applies.
+cx_ide_host_file() {
+    if cx_in_vscode; then
+        _cxide_name=cx-onboarding-ide.properties
+        return 0
+    fi
+    if cx_in_jetbrains; then
+        _cxide_name=cx-onboarding-jetbrains.properties
+        return 0
+    fi
+    return 1
+}
+
 # 0 (Self-Healing OFF) unless ~/.checkmarx/cx-onboarding-ide.properties is VALID (exists, readable, <= 8 KB,
 # cx_schema_version absent or 1) AND sets cx_self_healing_enabled to anything but false/0/no/off/disabled
-# (trimmed, case-insensitive). Self-Healing is OFF BY DEFAULT in VS Code: a missing file, unknown schema or
+# (trimmed, case-insensitive). Self-Healing is OFF BY DEFAULT in each IDE: a missing file, unknown schema or
 # missing key is OFF; only a valid file that turns it on returns 1 (ON). `key=value` lines, `#` comment
 # lines, UTF-8 BOM and CRLF tolerated, last one wins.
 # Home mirrors Python's os.path.expanduser("~"): USERPROFILE on Windows, HOME elsewhere.
+#
+# $1 (optional) is the file NAME inside ~/.checkmarx: cx-onboarding-ide.properties (VS Code, the default) or
+# cx-onboarding-jetbrains.properties (see cx_ide_host_file).
 cx_ide_self_healing_off() {
     case "$(uname -s 2>/dev/null)" in
         MINGW* | MSYS* | CYGWIN*) _cxide_home="${USERPROFILE:-${HOME:-}}" ;;
         *)                        _cxide_home="${HOME:-}" ;;
     esac
     [ -n "$_cxide_home" ] || return 0
-    _cxide_file="$_cxide_home/.checkmarx/cx-onboarding-ide.properties"
+    _cxide_file="$_cxide_home/.checkmarx/${1:-cx-onboarding-ide.properties}"
     [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return 0
     _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return 0
     [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return 0
