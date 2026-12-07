@@ -205,6 +205,25 @@ Python or an unwritable state dir. It cannot block a command. OAuth only — an 
 
 ---
 
+## Checkmarx Self-Healing in VS Code
+
+Claude Code in the VS Code extension runs this plugin like the terminal `claude` CLI does. If you also use
+the Checkmarx VS Code extension, its **Checkmarx Self-Healing → Enable Self-Healing** setting (off by
+default, and only available while signed in) decides whether the plugin acts inside VS Code:
+
+- **On:** file writes (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) are scanned and blocked as usual, and
+  Claude fixes the findings with the Checkmarx MCP.
+- **Off:** the file-write hooks allow every write immediately with no scan, and the skills stop with a
+  one-line notice. The Checkmarx MCP tools stay available.
+- **No Checkmarx VS Code extension installed:** no file is written, so Self-Healing stays off in VS Code; the plugin behaves as it does in the terminal only there.
+
+The extension tells the plugin through `~/.checkmarx/cx-onboarding-ide.properties`. The plugin only reads
+it when it runs inside the Claude Code VS Code extension (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`, with the
+extension installed under `~/.vscode/extensions` or `~/.vscode-insiders/extensions`). The terminal `claude`
+CLI — including one started in VS Code's integrated terminal — and VS Code forks such as Cursor never read
+it. Self-Healing is off by default: a missing, unreadable, oversized or unknown-version file, or a file
+without `cx_self_healing_enabled`, means it is off.
+
 ## Prerequisites
 
 The plugin installs the `cx` CLI for you, but it **cannot install its own host prerequisites** —

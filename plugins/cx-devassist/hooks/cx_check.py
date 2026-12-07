@@ -1419,9 +1419,93 @@ def _is_readonly_command(hook_input, tool):
     return bool(parts) and parts[0] in _READONLY_COMMANDS
 
 
+# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
+# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Claude Code
+# in VS Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code
+# choice reaches them. Read only when the host is VS Code (_in_vscode) — the terminal `claude` CLI never
+# reads it, so the CLI stays exactly as it was. In VS Code Self-Healing is OFF BY DEFAULT: an absent,
+# unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that sets
+# cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+_IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
+_IDE_CONFIG_MAX_BYTES = 8192
+_IDE_SCHEMA_VERSION = "1"
+_FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
+
+# The terminal CLI and the VS Code extension run this plugin from the same ~/.claude/plugins folder, so
+# CLAUDE_PLUGIN_ROOT cannot tell them apart; Claude Code's own environment can. Kept in step with
+# hooks/_cx_ide_host.sh and ast-cli's hostenv.ClaudeHost.
+_CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
+_CLAUDE_VSCODE_EXT_DIRS = (
+    "/.vscode/extensions/anthropic.claude-code-",
+    "/.vscode-insiders/extensions/anthropic.claude-code-",
+)
+
+
+def _in_vscode(environ=None):
+    """True when this hook runs inside the Claude Code VS Code extension: CLAUDE_CODE_ENTRYPOINT is
+    "claude-vscode" AND CLAUDE_CODE_EXECPATH is inside VS Code's own extensions folder. A VS Code fork
+    (Cursor, Windsurf, ...) reports the same entrypoint from its own folder and is NOT VS Code. Never
+    TERM_PROGRAM / VSCODE_* — the integrated terminal sets those. NEVER raises."""
+    try:
+        environ = os.environ if environ is None else environ
+        if (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower() != _CLAUDE_VSCODE_ENTRYPOINT:
+            return False
+        exec_path = (environ.get("CLAUDE_CODE_EXECPATH") or "").replace("\\", "/").lower()
+        return any(d in exec_path for d in _CLAUDE_VSCODE_EXT_DIRS)
+    except Exception:
+        return False
+
+
+def _ide_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
+
+
+def _load_ide_config(path=None):
+    """{key: value} from the IDE state file (last occurrence wins, `#` lines skipped, BOM stripped),
+    or None when it is not VALID: missing, unreadable, undecodable, over 8 KB, or carrying a
+    cx_schema_version other than 1. `path` is a test hook. NEVER raises."""
+    try:
+        path = path or _ide_config_path()
+        # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
+        if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
+            return None
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        if raw is None:
+            return None
+        values = {}
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _sep, value = line.partition("=")
+            values[key.strip()] = value.strip()
+        if values.get("cx_schema_version", _IDE_SCHEMA_VERSION) != _IDE_SCHEMA_VERSION:
+            return None
+        return values
+    except Exception:
+        return None
+
+
+def _ide_self_healing_disabled():
+    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
+    ide = _load_ide_config()
+    if ide is None or "cx_self_healing_enabled" not in ide:
+        return True
+    return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
+
+
 def cx_check():
     hook_input = _read_hook_input()
     tool = hook_input.get("tool_name")
+
+    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Claude Code VS Code extension this plugin does
+    #    NOTHING on a file write — allow before ANY readiness check (bootstrap, cx, version, auth,
+    #    licence). Only the file-write tools stand down: the Checkmarx MCP gate (mcp__Checkmarx__*) and the
+    #    login observer are not part of Self-Healing and run as before. The terminal `claude` CLI never
+    #    reads the file. A missing or invalid file means ON.
+    if tool in _FILE_WRITE_TOOLS and _in_vscode() and _ide_self_healing_disabled():
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+        return
 
     # 1. UNREACHABLE: hooks.json no longer routes Bash to this launcher, and _is_bootstrap_command
     #    matches only a Bash payload. Kept — not deleted — so that re-wiring shell onto this gate
