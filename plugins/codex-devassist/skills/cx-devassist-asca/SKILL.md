@@ -26,14 +26,15 @@ Pick by the target, and ask if it is ambiguous:
 |---|---|
 | A **source code file** (`.py`, `.js`, `.java`, `.go`, `.ts`, …) for code vulnerabilities | **this skill** (SAST/ASCA) |
 | A **dependency manifest / lockfile** (package.json, requirements.txt, go.mod, pom.xml, …) | `cx-devassist-sca` (SCA/OSS) |
+| A file for **hardcoded secrets**, credentials, tokens, or keys | `cx-devassist-secrets` |
 | An **entire project / repository** at cloud scale, or existing platform scan results | the Checkmarx MCP (Cx1 cloud) tools |
 
 A bare "scan this file" refers to whatever file is in context: source code → this skill; a
 manifest/lockfile → `cx-devassist-sca`. If it is unclear which, ask the user.
 
-## Severity threshold (check first)
+## Scanner switch and severity threshold (check first)
 
-Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`), report and remediate only findings at or above that severity. A missing file, a missing key, a blank or an invalid value means `high` (Critical and High only). Leave findings below the threshold untouched: do not call the MCP for them and do not report them as fixed. The write hook applies the same threshold, so every finding in a hook deny is already at or above it. This setting never blocks a hook.
+Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_asca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the ASCA scanner off: **do not run the scan or remediate**; reply with one line saying ASCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`), report and remediate only findings at or above that severity. A missing file, a missing key, a blank or an invalid value means `high` (Critical and High only). Leave findings below the threshold untouched: do not call the MCP for them and do not report them as fixed. The write hook applies the same threshold, so every finding in a hook deny is already at or above it. This switch and the threshold never block a hook.
 
 ## Prerequisites
 

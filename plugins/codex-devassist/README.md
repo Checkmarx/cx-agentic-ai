@@ -30,6 +30,9 @@ This plugin currently runs the following scanners on `apply_patch`, Codex's file
 - **OSS** (SCA) — dependency manifests
 - **KICS** (IaC) — infrastructure-as-code files
 
+Secret detection is available on demand through the `$cx-devassist-secrets` skill; whether the write
+hook also scans for secrets depends on the `cx` build.
+
 They run through the native `cx hooks codex-*` subcommands, gated by a readiness check that proves cx
 is present, current, capable, and authenticated before any content is scanned. **Shell commands
 (`Bash`) are not gated** — see [How it works](#how-it-works) below.
@@ -141,15 +144,29 @@ configured, sensible defaults are applied.
 | `CX_REQUIRE_CHECKSUM=1` | Make `cx-bootstrap.sh` refuse to install an asset it can't checksum-verify. |
 | `CX_ALLOW_UNSCANNED=1` | Enables an audited emergency bypass that runs the action without scanning and records the action in the audit log. |
 
-### Severity threshold
+### Scanner switches and severity threshold
 
-By default the gate blocks, and the skills report and fix, only **Critical** and **High** findings
-(ASCA, KICS, SCA). To change it, add one line to `~/.checkmarx/cx-onboarding.properties`
-(Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`; create the file if it does not exist):
+On first run the plugin copies its bundled `config/cx-onboarding.properties` to
+`~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`).
+Edit that **user copy**: it is never overwritten, and a plugin update only appends settings it newly
+introduced. The file is shared with the other Checkmarx plugins on the machine. A valid `cx_base_auth_uri`
+/ `cx_tenant` in the user copy wins over the bundled value, per key.
 
 ```properties
-cx_severity_threshold=medium
+cx_asca_scanner_enabled=true
+cx_sca_scanner_enabled=true
+cx_kics_scanner_enabled=true
+cx_secret_scanner_enabled=true
+cx_severity_threshold=high
 ```
+
+**Scanner switches.** Every scanner is on by default; only `false`/`0`/`no`/`off`/`disabled` turns one off
+(a typo can never disable scanning). A disabled scanner's `cx-devassist-*` skill is skipped. The plugin
+gate never reads a switch and a switch never makes a hook deny. Whether the native `cx hooks codex-*`
+scan also skips a disabled engine depends on the `cx` build.
+
+**Severity threshold.** By default the gate blocks, and the skills report and fix, only **Critical** and
+**High** findings.
 
 | Value | Blocks |
 |---|---|
@@ -158,10 +175,8 @@ cx_severity_threshold=medium
 | `medium` | Critical, High, Medium |
 | `low` | Critical, High, Medium, Low |
 
-The `cx` CLI reads the file on every hook call, so a change applies to the next write. Malicious
-packages are always blocked. The plugin's bundled `config/cx-onboarding.properties` is **not** read for
-this setting, and the file is shared with the other Checkmarx plugins on the machine. Needs a `cx` build
-with Codex severity-threshold support; an older `cx` blocks at every severity.
+Malicious packages are always blocked. Needs a `cx` build with Codex severity-threshold support; an
+older `cx` blocks at every severity (the skills still apply the threshold).
 
 ## Triggering Scans
 
@@ -173,7 +188,8 @@ OSS-Realtime scanner runs. When you ask to scan an IaC file (Dockerfile, `.tf`, 
 KICS scanner runs.
 
 You can run the ASCA, OSS, and KICS scanners explicitly by calling the dedicated skills
-`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (Codex CLI invokes
+`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (and secrets with
+`$cx-devassist-secrets`) (Codex CLI invokes
 skills with a **`$name`** prefix, not a `/slash-command` or `namespace:skill-name`).
 
 **Skill discovery caveat:** Codex CLI's confirmed skill-discovery paths are `.agents/skills` (repo,
@@ -343,7 +359,8 @@ plugins/codex-devassist/
     ├── cx-cli-setup/            # guided cx install + authentication (router + references/)
     ├── cx-devassist-asca/       # on-demand SAST (ASCA) scan + remediation for source files
     ├── cx-devassist-sca/        # on-demand SCA (OSS) scan + remediation for dependency manifests
-    └── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    ├── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    └── cx-devassist-secrets/    # on-demand hardcoded-secret scan + remediation
 ```
 
 > Tests live at the **repo root** (`tests/`), outside the shipped plugin, so they aren't distributed.
