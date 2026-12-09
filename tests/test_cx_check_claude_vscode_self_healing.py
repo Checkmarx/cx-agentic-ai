@@ -4,7 +4,7 @@ Claude Code in the VS Code extension loads the same plugin as the terminal `clau
 hooks, from the same ~/.claude/plugins folder. Covered here: VS Code host detection
 (CLAUDE_CODE_ENTRYPOINT=claude-vscode alone; the terminal is never VS Code), the IDE state file
 (~/.checkmarx/cx-onboarding-ide.properties) validity rules, Self-Healing OFF -> the file-write gate allows
-before any readiness check while the Checkmarx MCP gate keeps running, the terminal staying unchanged, and
+before any readiness check (the Checkmarx MCP gate stands down too), the terminal staying unchanged, and
 the shell stages (hooks/_cx_ide_host.sh, hooks/cx_run.sh).
 
 CLAUDE_CODE_EXECPATH is not read: a hook process never receives it (only the top-level `claude` process
@@ -291,11 +291,22 @@ class SelfHealingOff(_IdeHome):
         raw, _p, code = self.gate(write_py(), env={})
         self.assertEqual(code, 2, raw)
 
-    def test_off_does_not_stand_down_the_checkmarx_mcp_gate(self):
+    def test_off_stands_down_the_checkmarx_mcp_gate(self):
         self.write_ide(_IDE_OFF)
+        raw, _p, code = self.gate(mcp_call(), env=_VSCODE_ENV)
+        self.assertEqual(code, 0, raw)
+        self.assertEqual(raw.strip(), "")
+
+    def test_on_still_gates_the_checkmarx_mcp_call(self):
+        self.write_ide(_IDE_ON)
         raw, parsed, code = self.gate(mcp_call(), env=_VSCODE_ENV)
         self.assertEqual(code, 2, raw)
         self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_off_terminal_still_gates_the_checkmarx_mcp_call(self):
+        self.write_ide(_IDE_OFF)
+        raw, _p, code = self.gate(mcp_call(), env={"CLAUDE_CODE_ENTRYPOINT": "cli"})
+        self.assertEqual(code, 2, raw)
 
     def test_off_by_default_without_a_valid_file_that_turns_it_on(self):
         for body in (None, "cx_schema_version=2\ncx_self_healing_enabled=true\n", "cx_schema_version=1\n"):
@@ -411,8 +422,14 @@ class CxRunSh(_ShellHome):
         self.assertEqual((code, out), (0, ""))
         self.assertFalse(self.called())
 
-    def test_off_vscode_still_runs_cx_for_the_mcp_gate(self):
+    def test_off_vscode_skips_cx_for_the_mcp_gate(self):
         self.write_ide(_IDE_OFF)
+        code, out = self.run_cx("claude-pre-tool-use", json.dumps(mcp_call()), **_VSCODE_ENV)
+        self.assertEqual((code, out), (0, ""))
+        self.assertFalse(self.called())
+
+    def test_on_vscode_still_runs_cx_for_the_mcp_gate(self):
+        self.write_ide(_IDE_ON)
         self.run_cx("claude-pre-tool-use", json.dumps(mcp_call()), **_VSCODE_ENV)
         self.assertTrue(self.called())
 

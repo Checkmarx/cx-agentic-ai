@@ -1641,16 +1641,22 @@ def _ide_self_healing_disabled():
     return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
 
 
+def _is_self_healing_gated_tool(tool):
+    """File-write tools and Checkmarx MCP tools (mcp__*): everything this gate guards, which all stand
+    down together when VS Code Self-Healing is off. NEVER raises."""
+    return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.startswith("mcp__"))
+
+
 def cx_check():
     hook_input = _read_hook_input()
     tool = hook_input.get("tool_name")
 
     # 0. VS Code "Checkmarx Self-Healing" unticked: in the Claude Code VS Code extension this plugin does
-    #    NOTHING on a file write — allow before ANY readiness check (bootstrap, cx, version, auth,
-    #    licence). Only the file-write tools stand down: the Checkmarx MCP gate (mcp__Checkmarx__*) and the
-    #    login observer are not part of Self-Healing and run as before. The terminal `claude` CLI never
-    #    reads the file. A missing or invalid file means ON.
-    if tool in _FILE_WRITE_TOOLS and _in_vscode() and _ide_self_healing_disabled():
+    #    NOTHING — allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers the
+    #    file-write tools AND the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off
+    #    is never asked to sign in. The login observer is not part of Self-Healing and runs as before. The
+    #    terminal `claude` CLI never reads the file. A missing or invalid file means OFF (see above).
+    if _is_self_healing_gated_tool(tool) and _in_vscode() and _ide_self_healing_disabled():
         _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
         return
 
