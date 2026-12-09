@@ -54,13 +54,13 @@ case "$(uname -s 2>/dev/null)" in
 esac
 
 # VS Code "Checkmarx Self-Healing" unticked → in the Claude Code VS Code extension this plugin does NOTHING
-# on a file write: the native file-write scan exits 0 without running cx (same rules as cx_check.py's
-# _in_vscode / _ide_self_healing_disabled). Only `hooks claude-pre-file-write` stands down: the MCP gate
-# (claude-pre-tool-use), the Stop hook and everything else run as before, and the terminal `claude` CLI
-# never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
+# on a file write or a Checkmarx MCP call: the native scans exit 0 without running cx (same rules as
+# cx_check.py's _in_vscode / _ide_self_healing_disabled). `hooks claude-pre-file-write` and
+# `hooks claude-pre-tool-use` stand down; the Stop hook and everything else run as before, and the
+# terminal `claude` CLI never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
 # (broken install) leaves Self-Healing ON — the earlier behaviour.
 case "${1:-} ${2:-}" in
-    "hooks claude-pre-file-write")
+    "hooks claude-pre-file-write" | "hooks claude-pre-tool-use")
         if [ -f "$_CXRUN_DIR/_cx_ide_host.sh" ]; then
             # shellcheck source=_cx_ide_host.sh
             . "$_CXRUN_DIR/_cx_ide_host.sh"
