@@ -4,7 +4,7 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
 
 ---
 
-### Changed in cx-devassist v1.0.4 — Unreleased
+### Changed in cx-devassist v1.0.5
 
 #### Added — user-editable onboarding config (port of the Copilot plugin's cx-onboarding.properties)
 
