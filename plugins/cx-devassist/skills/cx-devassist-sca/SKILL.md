@@ -39,6 +39,19 @@ code → `cx-devassist-asca`; secrets → `cx-devassist-secrets`. If it is uncle
 
 Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_sca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the SCA scanner off: **do not run the scan or remediate**; reply with one line saying SCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `high`), report and remediate only findings at or above that severity. Malicious packages are never filtered out, whatever the threshold. This switch never blocks a hook.
 
+## Checkmarx Self-Healing (check first)
+
+Self-Healing applies only when Claude Code runs inside a VS Code or JetBrains IDE. Identify the host with your shell tool, for example `echo "$CLAUDE_CODE_ENTRYPOINT|$IJ_MCP_LAUNCH_ORIGIN|$TERMINAL_EMULATOR|$TERM_PROGRAM"`:
+
+- **VS Code** (the Claude Code VS Code extension): `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode`. A VS Code fork such as Cursor or Windsurf reports the same value and is treated the same way here. Read `~/.checkmarx/cx-onboarding-ide.properties`.
+- **JetBrains AI chat**: `IJ_MCP_LAUNCH_ORIGIN` is `air-chat` and `CLAUDE_CODE_ENTRYPOINT` starts with `sdk`. Read `~/.checkmarx/cx-onboarding-jetbrains.properties`.
+- **JetBrains integrated terminal**: `CLAUDE_CODE_ENTRYPOINT` is `cli`, `TERMINAL_EMULATOR` contains `JetBrains`, and `TERM_PROGRAM` is not `vscode`. Read `~/.checkmarx/cx-onboarding-jetbrains.properties`.
+- **Anything else**, including the standalone `claude` CLI: skip this step and continue.
+
+On Windows the file is `%USERPROFILE%\.checkmarx\<file name>`. The file is valid when it exists, is readable, is at most 8 KB, and has `cx_schema_version` absent or `1`. Self-Healing is **off** when the file is missing or invalid, when `cx_self_healing_enabled` is missing, or when its value is `false`, `0`, `no`, `off` or `disabled`. Any other value turns it **on**.
+
+If Self-Healing is **off**: **do not run the scan or remediate**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code or JetBrains settings (whichever host you are in), then stop. If Self-Healing is **on**: continue with the steps below.
+
 ## Prerequisites
 
 - Checkmarx `cx` CLI installed. On a first-install session `cx` is in the **canonical store** but not

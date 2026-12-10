@@ -233,6 +233,38 @@ Python or an unwritable state dir. It cannot block a command. OAuth only — an 
 
 ---
 
+## Checkmarx Self-Healing in VS Code and JetBrains
+
+Claude Code can run this plugin inside a VS Code or JetBrains IDE. Each IDE has its own Checkmarx setting, and
+the plugin acts inside that IDE only when it is on. The setting is off by default and only available while
+signed in.
+
+| Host | Where Claude Code runs | Checkmarx setting | File the plugin reads |
+|---|---|---|---|
+| VS Code | the Claude Code VS Code extension | **Checkmarx Self-Healing → Enable Self-Healing** (VS Code extension) | `~/.checkmarx/cx-onboarding-ide.properties` |
+| JetBrains AI chat | the Claude Agent chat in a JetBrains IDE | **Enable Self-Healing** in the Checkmarx plugin settings | `~/.checkmarx/cx-onboarding-jetbrains.properties` |
+| JetBrains terminal | `claude` started in a JetBrains IDE's integrated terminal | the same JetBrains setting | `~/.checkmarx/cx-onboarding-jetbrains.properties` |
+
+- **On:** file writes (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) are scanned and blocked as usual, and
+  Claude fixes the findings with the Checkmarx MCP.
+- **Off:** the file-write and Checkmarx MCP hooks allow immediately with no scan or sign-in prompt, and the
+  skills stop with a one-line notice.
+- **No Checkmarx extension or plugin setting written:** the file is missing, so Self-Healing stays off in that IDE.
+
+Each IDE writes its own file, so the two never overwrite each other. A plugin reads only the file for the host
+it runs in. The host is detected from the environment Claude Code sets:
+
+- VS Code: `CLAUDE_CODE_ENTRYPOINT=claude-vscode`. A VS Code fork such as Cursor or Windsurf reports the same
+  entrypoint and is treated the same as real VS Code, since a hook process is never given the extension's own
+  install path to tell them apart.
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat` with `CLAUDE_CODE_ENTRYPOINT=sdk-*`.
+- JetBrains terminal: `CLAUDE_CODE_ENTRYPOINT=cli` with `TERMINAL_EMULATOR` containing `JetBrains`, and not
+  started from a VS Code terminal (`TERM_PROGRAM=vscode`).
+
+The standalone `claude` CLI, outside any of these hosts, never reads either file and keeps its existing behaviour.
+A file is read only when it is valid. Self-Healing is off by default: a missing, unreadable, oversized or
+unknown-version file, or a file without `cx_self_healing_enabled`, means it is off.
+
 ## Prerequisites
 
 The plugin installs the `cx` CLI for you, but it **cannot install its own host prerequisites** —
