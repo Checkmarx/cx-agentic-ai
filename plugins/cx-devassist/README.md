@@ -14,7 +14,7 @@ other engine can scan: nothing would have been scanned there, so blocking them c
 without buying protection. See [Scannable file types](#scannable-file-types).
 
 > **Secrets engine caveat:** the native secret scan in `cx hooks claude-pre-file-write` needs cx
-> 2.3.71 or later (the plugin's minimum). It fails open on a scanner error, a licence or feature-flag
+> 2.3.74 or later (the plugin's minimum). It fails open on a scanner error, a licence or feature-flag
 > miss, or a crash, and on an `Edit` only **new** secrets block.
 
 Part of [Checkmarx Agentic AI](../../README.md).
