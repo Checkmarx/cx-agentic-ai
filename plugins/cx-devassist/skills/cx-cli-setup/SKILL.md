@@ -17,6 +17,10 @@ Resources); this router is the spine.
 - The developer explicitly runs `/cx-cli-setup` to reconfigure or reauthenticate
 - The plugin detected expired credentials and needs a re-auth step
 
+## VS Code Self-Healing (check first)
+
+Only when you are running in **VS Code** (the Claude Code VS Code extension: the environment variable `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode` — not the terminal `claude` CLI, including `claude` started in VS Code's integrated terminal; check with your shell tool, e.g. `echo "$CLAUDE_CODE_ENTRYPOINT"`. A VS Code fork such as Cursor or Windsurf reports the same value and is treated the same way here): read `~/.checkmarx/cx-onboarding-ide.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding-ide.properties`), which the Checkmarx VS Code extension writes. If it contains `cx_self_healing_enabled=false` (also `0`/`no`/`off`/`disabled`) and its `cx_schema_version` is absent or `1`, the user has turned Checkmarx Self-Healing off in VS Code settings: **do not install, upgrade or authenticate cx**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code settings, then stop. Self-Healing is off by default: a missing file, a missing key or another `cx_schema_version` also means it is off — stop the same way. Only a file that sets `cx_self_healing_enabled` to `true` means enabled — continue. In the terminal `claude` CLI skip this step: it never reads that file.
+
 ## Phase 0 — Assess Current State
 
 Run both checks to decide where to enter:
@@ -92,7 +96,8 @@ Two methods: **API key** (simplest — the key encodes server URL, auth URL, and
 sign-in (OAuth)** (logs in via browser/MFA; saves a refresh token as `cx_apikey`).
 
 > **Admin pre-fill (OAuth only):** if an administrator filled the plugin's
-> `config/cx-onboarding.properties` with a URL + tenant, those values are embedded directly into the
+> `config/cx-onboarding.properties` (or the developer's `~/.checkmarx/cx-onboarding.properties`, which
+> wins per key) with a URL + tenant, those values are embedded directly into the
 > gate's `cx auth login` recovery command, and the OAuth flow **skips the URL/tenant question**. See
 > `references/oauth.md`. An API key needs neither, so this pre-fill does not affect Path A.
 

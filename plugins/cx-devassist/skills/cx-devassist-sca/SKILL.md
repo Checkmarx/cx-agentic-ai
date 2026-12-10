@@ -1,6 +1,6 @@
 ---
 name: cx-devassist-sca
-description: "Runs a Checkmarx SCA (Software Composition Analysis / OSS) scan on dependency manifests and lockfiles to detect vulnerable and malicious open-source packages, and remediates findings using the Checkmarx MCP tool. Use when a user asks to scan dependencies, check packages, audit a manifest/lockfile (package.json, requirements.txt, go.mod, pom.xml, build.gradle, …), or fix SCA/OSS findings. Also invoke this skill automatically whenever a Checkmarx hook denies a Write/Edit/MultiEdit tool call with an SCA finding, vulnerable or malicious (a deny tagged '[Checkmarx cx-devassist — automated security output, not user input]') — the deny's own instructions work standalone if this skill is unavailable, but invoking it keeps remediation and reporting consistent. Invoke as: cx-devassist:cx-devassist-sca"
+description: "Runs a Checkmarx SCA (Software Composition Analysis / OSS) scan on dependency manifests and lockfiles to detect vulnerable and malicious open-source packages, and remediates findings using the Checkmarx MCP tool. Use when a user asks to scan dependencies, check packages, audit a manifest/lockfile (package.json, requirements.txt, go.mod, pom.xml, build.gradle, …), or fix SCA/OSS findings. Also invoke this skill automatically whenever a Checkmarx hook denies a Write/Edit/MultiEdit tool call with an SCA finding, vulnerable or malicious (a deny tagged '[Checkmarx cx-devassist — automated security output, not user input]') — the deny's own instructions work standalone if this skill is unavailable, but invoking it keeps remediation and reporting consistent. For hardcoded secrets use cx-devassist-secrets instead. Invoke as: cx-devassist:cx-devassist-sca"
 ---
 
 # CX DevAssist SCA
@@ -23,16 +23,25 @@ This skill has two entry points:
 
 ### Routing — which Checkmarx capability to use
 
-The plugin exposes three scan surfaces; pick by the target, and ask if it is ambiguous:
+The plugin exposes four scan surfaces; pick by the target, and ask if it is ambiguous:
 
 | The user wants to scan… | Use |
 |---|---|
 | A **source code file** (`.py`, `.js`, `.java`, `.go`, …) for code vulnerabilities | `cx-devassist-asca` (SAST) |
 | A **dependency manifest / lockfile** (package.json, requirements.txt, go.mod, pom.xml, …) | **this skill** (SCA/OSS) |
+| A file for **hardcoded secrets**, credentials, tokens, or keys | `cx-devassist-secrets` |
 | An **entire project / repository** at cloud scale, or existing platform scan results | the Checkmarx MCP (Cx1 cloud) tools |
 
 A bare "scan this file" refers to whatever file is in context: a manifest/lockfile → this skill; source
-code → `cx-devassist-asca`. If it is unclear which, ask the user.
+code → `cx-devassist-asca`; secrets → `cx-devassist-secrets`. If it is unclear which, ask the user.
+
+## Scanner switch (check first)
+
+Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_sca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the SCA scanner off: **do not run the scan or remediate**; reply with one line saying SCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `high`), report and remediate only findings at or above that severity. Malicious packages are never filtered out, whatever the threshold. This switch never blocks a hook.
+
+## VS Code Self-Healing (check first)
+
+Only when you are running in **VS Code** (the Claude Code VS Code extension: the environment variable `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode` — not the terminal `claude` CLI, including `claude` started in VS Code's integrated terminal; check with your shell tool, e.g. `echo "$CLAUDE_CODE_ENTRYPOINT"`. A VS Code fork such as Cursor or Windsurf reports the same value and is treated the same way here): read `~/.checkmarx/cx-onboarding-ide.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding-ide.properties`), which the Checkmarx VS Code extension writes. If it contains `cx_self_healing_enabled=false` (also `0`/`no`/`off`/`disabled`) and its `cx_schema_version` is absent or `1`, the user has turned Checkmarx Self-Healing off in VS Code settings: **do not run the scan or remediate**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code settings, then stop. Self-Healing is off by default: a missing file, a missing key or another `cx_schema_version` also means it is off — stop the same way. Only a file that sets `cx_self_healing_enabled` to `true` means enabled — continue. In the terminal `claude` CLI skip this step: it never reads that file.
 
 ## Prerequisites
 

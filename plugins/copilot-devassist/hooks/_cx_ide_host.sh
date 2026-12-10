@@ -68,21 +68,22 @@ cx_vscode_plugin_copy() {
     return 1
 }
 
-# 0 ONLY when ~/.checkmarx/cx-onboarding-ide.properties is VALID (exists, readable, <= 8 KB,
-# cx_schema_version absent or 1) AND cx_self_healing_enabled is false/0/no/off/disabled (trimmed,
-# case-insensitive). Anything else — missing file, unknown schema, missing key, any other value — is
-# ON (returns 1). `key=value` lines, `#` comment lines, UTF-8 BOM and CRLF tolerated, last one wins.
+# 0 (Self-Healing OFF) unless ~/.checkmarx/cx-onboarding-ide.properties is VALID (exists, readable, <= 8 KB,
+# cx_schema_version absent or 1) AND sets cx_self_healing_enabled to anything but false/0/no/off/disabled
+# (trimmed, case-insensitive). Self-Healing is OFF BY DEFAULT in VS Code: a missing file, unknown schema or
+# missing key is OFF; only a valid file that turns it on returns 1 (ON). `key=value` lines, `#` comment
+# lines, UTF-8 BOM and CRLF tolerated, last one wins.
 # Home mirrors Python's os.path.expanduser("~"): USERPROFILE on Windows, HOME elsewhere.
 cx_ide_self_healing_off() {
     case "$(uname -s 2>/dev/null)" in
         MINGW* | MSYS* | CYGWIN*) _cxide_home="${USERPROFILE:-${HOME:-}}" ;;
         *)                        _cxide_home="${HOME:-}" ;;
     esac
-    [ -n "$_cxide_home" ] || return 1
+    [ -n "$_cxide_home" ] || return 0
     _cxide_file="$_cxide_home/.checkmarx/cx-onboarding-ide.properties"
-    [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return 1
-    _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return 1
-    [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return 1
+    [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return 0
+    _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return 0
+    [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return 0
     _cxide_state=$(LC_ALL=C awk -v bom="$(printf '\357\273\277')" '
         NR == 1 && index($0, bom) == 1 { $0 = substr($0, length(bom) + 1) }
         {
@@ -95,10 +96,11 @@ cx_ide_self_healing_off() {
             k = substr(line, 1, i - 1); v = substr(line, i + 1)
             gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", v)
             if (k == "cx_schema_version") { schema = v; has_schema = 1 }
-            if (k == "cx_self_healing_enabled") heal = tolower(v)
+            if (k == "cx_self_healing_enabled") { heal = tolower(v); has_heal = 1 }
         }
         END {
-            if (has_schema && schema != "1") print "on"
+            if (has_schema && schema != "1") print "off"
+            else if (!has_heal) print "off"
             else if (heal ~ /^(false|0|no|off|disabled)$/) print "off"
             else print "on"
         }' "$_cxide_file" 2>/dev/null)

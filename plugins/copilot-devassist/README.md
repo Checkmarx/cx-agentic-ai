@@ -181,7 +181,7 @@ Copilot CLI has no install hook, so the first time a hook runs after install the
 `%USERPROFILE%\.checkmarx\`). It is never overwritten afterwards, so edits survive plugin updates
 (delete it to re-seed). Every scanner is **enabled by default**; set `cx_asca_scanner_enabled`,
 `cx_sca_scanner_enabled`, `cx_kics_scanner_enabled` or `cx_secret_scanner_enabled` to `false` to skip
-that scanner's skill. `cx_severity_threshold` (`low`…`critical`; blank or invalid = `low`) limits what the skills report and, with a cx build that includes the ast-cli change, what ASCA/KICS/SCA block; the secrets skill applies it too. In VS Code the threshold comes from `cx-onboarding-ide.properties`, which the Checkmarx VS Code extension writes (default `low`). Switches
+that scanner's skill. `cx_severity_threshold` (`low`…`critical`; blank or invalid = `high`) limits what the skills report and, with a cx build that includes the ast-cli change, what ASCA/KICS/SCA block; the secrets skill applies it too. In VS Code the threshold comes from `cx-onboarding-ide.properties`, which the Checkmarx VS Code extension writes (default `low`). Switches
 only narrow behaviour and never cause a hook to deny; a typo leaves the scanner enabled. With the secrets scanner off, a file only the secrets engine would scan (e.g. `app.env`) is no longer
 gated by the readiness check. A cx CLI build that reads this file (ast-cli `agenthooks/scannerconfig`) also
 skips each disabled engine in the native pre-write scan; older builds ignore the switches.
@@ -190,12 +190,12 @@ skips each disabled engine in the native pre-write scan; older builds ignore the
 
 GitHub Copilot in VS Code loads this same plugin and runs the same hooks. The Checkmarx VS Code
 extension's setting **Checkmarx Self-Healing → Enable automatically fix and self-heal newly generated
-code** (default on) controls it there, through `~/.checkmarx/cx-onboarding-ide.properties` (Windows:
+code** (default off) controls it there, through `~/.checkmarx/cx-onboarding-ide.properties` (Windows:
 `%USERPROFILE%\.checkmarx\`), which only the extension writes. When that file is valid (at most 8 KB,
-`cx_schema_version` absent or `1`) and has `cx_self_healing_enabled=false`, the plugin does nothing in
-VS Code: the file-write gate allows at once (logged as `gate_decision` / `self_healing_disabled`)
+`cx_schema_version` absent or `1`) and does not turn `cx_self_healing_enabled` on, or when there is no
+such file, the plugin does nothing in VS Code (Self-Healing is off by default): the file-write gate allows at once (logged as `gate_decision` / `self_healing_disabled`)
 without the cx, version, auth or licence checks, the native scan and the Stop hook do not run, and the
-skills stop with a one-line notice. A missing or invalid file means **on**. While the file is valid, its
+skills stop with a one-line notice. Only a valid file with `cx_self_healing_enabled=true` means **on**. While the file is valid, its
 `cx_*_scanner_enabled` keys replace the scanner switches above in VS Code (for the native scan this needs a
 cx CLI build that reads the IDE file).
 

@@ -53,6 +53,25 @@ case "$(uname -s 2>/dev/null)" in
     *)                        _CX_WINDOWS=0 ;;
 esac
 
+# VS Code "Checkmarx Self-Healing" unticked → in the Claude Code VS Code extension this plugin does NOTHING
+# on a file write or a Checkmarx MCP call: the native scans exit 0 without running cx (same rules as
+# cx_check.py's _in_vscode / _ide_self_healing_disabled). `hooks claude-pre-file-write` and
+# `hooks claude-pre-tool-use` stand down; the Stop hook and everything else run as before, and the
+# terminal `claude` CLI never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
+# (broken install) leaves Self-Healing ON — the earlier behaviour.
+case "${1:-} ${2:-}" in
+    "hooks claude-pre-file-write" | "hooks claude-pre-tool-use")
+        if [ -f "$_CXRUN_DIR/_cx_ide_host.sh" ]; then
+            # shellcheck source=_cx_ide_host.sh
+            . "$_CXRUN_DIR/_cx_ide_host.sh"
+            if cx_in_vscode && cx_ide_self_healing_off; then
+                cat >/dev/null 2>&1
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
 # Absolute path of cx in the canonical per-OS store, if present and runnable — matching cx_check.py's
 # _canonical_cx EXACTLY. Windows: %LOCALAPPDATA%\Checkmarx\cx\cx.exe, falling back to
 # %USERPROFILE%\AppData\Local (what expanduser("~") resolves to) then $HOME\AppData\Local. Unix:
@@ -102,6 +121,21 @@ elif _c="$(canonical_cx)"; then
 elif command -v cx >/dev/null 2>&1; then
     CX_RESOLVED="cx"
     _CX_RESOLVED_TIER="path"
+fi
+
+# First-run seeding of ~/.checkmarx/cx-onboarding.properties. Every cx_run.sh call (including the MCP
+# bridge spawn at session start, which fires before any shell/file-write hook) is a chance to create
+# the user copy after an install. The cheap file test below keeps the Python spawn off the hot path
+# once the file exists; cx_check.py owns the real path and NEVER overwrites, so a false "missing" (e.g.
+# HOME and USERPROFILE disagreeing) only costs one harmless no-op spawn. Best-effort, never blocks.
+# Stdin is not read for this.
+if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
+    && [ ! -f "${USERPROFILE:-/nonexistent}/.checkmarx/cx-onboarding.properties" ]; then
+    for _cxrun_py in python3 python "py -3"; do
+        command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+        # shellcheck disable=SC2086
+        $_cxrun_py "$_CXRUN_DIR/cx_check.py" seed-user-config >/dev/null 2>&1 </dev/null && break
+    done
 fi
 
 # Whether this invocation IS the blocking scan decision (pre-tool-use / pre-file-write) — the same
