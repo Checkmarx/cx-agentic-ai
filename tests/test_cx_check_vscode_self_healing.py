@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+os.environ.setdefault("CX_TELEMETRY_DISABLE", "1")  # never start a real telemetry worker from a test
 import shutil
 import stat
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOOKS_DIR = os.path.join(_REPO_ROOT, "plugins", "copilot-devassist", "hooks")
@@ -45,6 +47,190 @@ else:
 # Rule 4 (nearest Copilot ancestor process) reads the real process tree, which depends on where the
 # tests run. Pin its cached answer to "none"; CopilotParent sets it on purpose.
 cx_check._copilot_parent = "none"
+
+
+class OAuthLoginMetadata(unittest.TestCase):
+    def setUp(self):
+        self.cx = os.path.abspath(os.path.join("Checkmarx CLI", "cx.exe"))
+        self.login = f'& "{self.cx}" auth login --base-auth-uri https://example.test --tenant dev --agent=copilot-cli'
+        self.telemetry = mock.Mock()
+        self.telemetry.disabled.return_value = False
+        self.telemetry.detect_agent_version.return_value = "1.0.117"
+        self.telemetry.plugin_version.return_value = "1.0.5"
+        self.telemetry.login_metadata_flags.return_value = set(cx_check._OAUTH_METADATA_FLAGS)
+        patches = (
+            mock.patch.object(cx_check, "cx_telemetry", self.telemetry),
+            mock.patch.object(cx_check, "_cx_exe", return_value=self.cx),
+            mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-cli"),
+        )
+        for patch in patches:
+            self.addCleanup(patch.stop)
+            patch.start()
+
+    def hook(self, command, session="session-123"):
+        return {
+            "toolName": "powershell",
+            "toolArgs": json.dumps({"command": command, "timeout": 300000}),
+            "sessionId": session,
+        }
+
+    def test_updates_actual_tool_arguments_before_null_redirection(self):
+        hook = self.hook(self.login + ' --agent-version "1.0.116" 1>$null')
+        with (
+            mock.patch.object(cx_check, "_read_hook_input", return_value=hook),
+            mock.patch.object(cx_check, "_record_login_attempt"),
+            mock.patch.object(cx_check, "_telemetry"),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            cx_check.cx_record_login()
+        self.assertEqual(json.loads(stdout.getvalue()), {"modifiedArgs": {
+            "command": self.login + ' --agent-version "1.0.116" --cx-plugin-version 1.0.5 '
+            '--ai-agent-session-id session-123 1>$null',
+            "timeout": 300000,
+        }})
+        self.telemetry.detect_agent_version.assert_not_called()
+
+    def test_older_cli_and_unavailable_metadata(self):
+        hook = self.hook(self.login, session="invalid;value")
+        with mock.patch.object(self.telemetry, "login_metadata_flags", return_value=set()):
+            self.assertIsNone(cx_check._oauth_login_metadata_update(hook))
+            self.telemetry.detect_agent_version.assert_not_called()
+        with mock.patch.object(self.telemetry, "login_metadata_flags", return_value={"--cx-plugin-version", "--ai-agent-session-id"}):
+            update = cx_check._oauth_login_metadata_update(hook)
+        self.assertEqual(update["command"], self.login + " --cx-plugin-version 1.0.5")
+
+    def test_leaves_other_login_and_shell_commands_alone(self):
+        for command in (
+            self.login + " --apikey example",
+            self.login.replace(" --agent=copilot-cli", ""),
+            self.login.replace("copilot-cli", "ast-cli"),
+            self.login + "; echo another-command",
+            self.login + " >output.txt",
+            self.login.replace(self.cx, os.path.abspath("different.exe")),
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(cx_check._oauth_login_metadata_update(self.hook(command)))
+        with mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-vscode"):
+            self.assertIsNone(cx_check._oauth_login_metadata_update(self.hook(self.login)))
+
+    def test_direct_browser_login_with_canonical_powershell_path(self):
+        local_app_data = os.path.dirname(self.cx)
+        expected = os.path.join(local_app_data, "Checkmarx", "cx", "cx.exe")
+        command = self.login.replace(self.cx, r"$env:LOCALAPPDATA\Checkmarx\cx\cx.exe")
+        with (
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": local_app_data}),
+            mock.patch.object(cx_check, "_cx_exe", return_value=expected),
+        ):
+            updated = cx_check._oauth_login_metadata_update(self.hook(command + " 1>$null"))
+            self.assertEqual(updated["command"], command + " --agent-version 1.0.117 "
+                             "--cx-plugin-version 1.0.5 --ai-agent-session-id session-123 1>$null")
+            unsafe = command.replace("$env:LOCALAPPDATA", "$env:UNRELATED")
+            self.assertIsNone(cx_check._oauth_login_metadata_update(self.hook(unsafe)))
+
+    def test_direct_browser_login_with_canonical_bash_path(self):
+        home = os.path.dirname(self.cx)
+        expected = os.path.join(home, ".checkmarx", "bin", "cx")
+        command = self.login[2:].replace(self.cx, "$HOME/.checkmarx/bin/cx")
+        payload = self.hook(command + " 1>/dev/null")
+        payload["toolName"] = "bash"
+        with (
+            mock.patch.dict(os.environ, {"HOME": home}),
+            mock.patch.object(cx_check, "_cx_exe", return_value=expected),
+        ):
+            updated = cx_check._oauth_login_metadata_update(payload)
+        self.assertEqual(updated["command"], command + " --agent-version 1.0.117 "
+                         "--cx-plugin-version 1.0.5 --ai-agent-session-id session-123 1>/dev/null")
+
+    def test_bash_preserves_redirect_and_passes_current_session(self):
+        hook = self.hook(self.login[2:] + " 1>/dev/null")
+        hook["toolName"] = "bash"
+        update = cx_check._oauth_login_metadata_update(hook)
+        self.assertEqual(update["command"], self.login[2:] + " --agent-version 1.0.117 "
+                         "--cx-plugin-version 1.0.5 --ai-agent-session-id session-123 1>/dev/null")
+
+    def test_vscode_pass_forwards_the_hook_session_to_the_existing_emitter(self):
+        with (
+            mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-vscode"),
+            mock.patch.object(cx_check, "_nearest_copilot_parent", return_value="vscode-runtime"),
+            mock.patch.object(cx_check, "_copilot_parent_executable", self.cx),
+            mock.patch.object(cx_check, "_credential_mtime", return_value=42),
+            mock.patch.object(cx_check, "_telemetry") as telemetry,
+        ):
+            cx_check._on_authenticated_gate_pass({"session_id": "vscode-session"})
+        telemetry.assert_called_once_with(
+            "on_gate_pass", "copilot-vscode", self.cx, cred_mtime=42,
+            agent_session_id="vscode-session", agent_executable=self.cx,
+        )
+
+
+class ManualAPIKeyLogin(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.telemetry = mock.Mock()
+        self.telemetry.disabled.return_value = False
+        self.telemetry.AUTH_METHOD_APIKEY = "APIKey"
+        self.telemetry.plugin_version.return_value = "1.0.5"
+        self.telemetry.detect_agent_version.return_value = "1.0.117"
+        self.telemetry.send_auth_event.return_value = True
+
+        def save(path, content):
+            with open(path, "w", encoding="utf-8") as output:
+                output.write(content)
+
+        self.telemetry._write_atomic.side_effect = save
+        for patch in (
+            mock.patch.object(cx_check, "_AGENT_LOG_DIR", state.name),
+            mock.patch.object(cx_check, "cx_telemetry", self.telemetry),
+            mock.patch.object(cx_check, "_cx_exe", return_value="cx"),
+            mock.patch.object(cx_check, "_nearest_copilot_parent", return_value="none"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_mode(self, mode, client, session, mtime, valid=True):
+        with (
+            mock.patch.object(cx_check, "_credential_mtime", return_value=mtime),
+            mock.patch.object(cx_check, "_auth_validate_probe", return_value=valid),
+            redirect_stdout(io.StringIO()),
+        ):
+            return cx_check._manual_api_key_auth(mode, client, session)
+
+    def test_two_hosts_send_from_the_confirming_conversation_only_once(self):
+        for index, client in enumerate(("copilot-cli", "copilot-vscode")):
+            with self.subTest(client=client):
+                session = f"session-{index}"
+                self.telemetry.send_auth_event.reset_mock()
+                self.assertEqual(self.run_mode("prepare-api-key-auth", client, session, 10), 0)
+                self.assertEqual(self.run_mode("confirm-api-key-auth", client, "other", 20 + index), 0)
+                self.assertEqual(self.run_mode("confirm-api-key-auth", client, session, 10), 0)
+                self.assertEqual(self.run_mode("confirm-api-key-auth", client, session, 20 + index, valid=False), 1)
+                self.telemetry.send_auth_event.assert_not_called()
+                self.assertEqual(self.run_mode("confirm-api-key-auth", client, session, 20 + index), 0)
+                self.assertEqual(self.run_mode("confirm-api-key-auth", client, session, 20 + index), 0)
+                self.telemetry.send_auth_event.assert_called_once_with(
+                    cx_check._AGENT_LOG_DIR, client, "cx", "1.0.117", "1.0.5",
+                    "APIKey", agent_session_id=session,
+                )
+
+    def test_failed_telemetry_keeps_the_context_for_retry(self):
+        self.telemetry.send_auth_event.side_effect = [False, True]
+        self.run_mode("prepare-api-key-auth", "copilot-cli", "current", 10)
+        self.run_mode("confirm-api-key-auth", "copilot-cli", "current", 20)
+        self.assertIsNotNone(cx_check._read_manual_api_key_attempt("copilot-cli", "current"))
+        self.run_mode("confirm-api-key-auth", "copilot-cli", "current", 20)
+        self.assertIsNone(cx_check._read_manual_api_key_attempt("copilot-cli", "current"))
+        self.assertEqual(self.telemetry.send_auth_event.call_count, 2)
+
+    def test_shell_hook_binds_only_the_bundled_helper_to_its_session(self):
+        script = os.path.join(_HOOKS_DIR, "cx_record_login.sh").replace("\\", "/")
+        command = f'sh "{script}" prepare-api-key-auth'
+        hook = {"toolName": "powershell", "toolArgs": {"command": command}, "sessionId": "current"}
+        with mock.patch.object(cx_check, "_telemetry_client", return_value="copilot-vscode"):
+            update = cx_check._manual_api_key_shell_update(hook)
+            hook["toolArgs"] = {"command": 'sh "different.sh" prepare-api-key-auth'}
+            self.assertIsNone(cx_check._manual_api_key_shell_update(hook))
+        self.assertEqual(update["command"], command + " copilot-vscode current")
 
 # Forward slashes: cx_run.sh derives its own directory from $0 by splitting on "/".
 CX_RUN_SH = os.path.join(_HOOKS_DIR, "cx_run.sh").replace("\\", "/")
@@ -121,6 +307,8 @@ class _IdeHome(unittest.TestCase):
         cx_check._scanner_state = lambda identity=None: cx_check._SCANNER_SCAN
         environ = {"CX_LOG_DIR": log_dir} if log_dir else {"CX_LOG_DISABLE": "1"}
         environ.update(env or {})
+        # Never start the analytics worker from a test (it could send a real event with the user's cx).
+        environ.setdefault("CX_TELEMETRY_DISABLE", "1")
         cx_check.os.environ = environ
         sys.argv = ["cx_check.py", "--copilot-cli"] if copilot_cli else ["cx_check.py"]
         buf = io.StringIO()
