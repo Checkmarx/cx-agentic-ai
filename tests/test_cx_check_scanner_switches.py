@@ -61,6 +61,9 @@ class _TempHome(unittest.TestCase):
         # The VS Code IDE state file lives in the same throwaway ~/.checkmarx (absent unless a test
         # writes it), so the developer's real VS Code Self-Healing setting never leaks in.
         self.ide_cfg = os.path.join(self.cfg_dir, "cx-onboarding-ide.properties")
+        # Self-Healing is OFF by default in VS Code (AST-197326): pin an ON file so these gate tests run.
+        with open(self.ide_cfg, "w", encoding="utf-8") as f:
+            f.write("cx_schema_version=1\ncx_self_healing_enabled=true\n")
         self._orig_ide = cx_check._ide_config_path
         cx_check._ide_config_path = lambda: self.ide_cfg
 
@@ -324,6 +327,7 @@ class GateKeepsDenyingWhenSecretsOn(_TempHome):
     def _gate(self, hook_input, **run_kwargs):
         orig = (cx_check._read_hook_input, cx_check.shutil.which, sys.argv)
         orig_exe = cx_check._cx_exe_with_tier
+        orig_mode = cx_check._COPILOT_CLI_MODE  # cx_check sets this global; keep it from leaking to later tests
         # Hermetic: pretend cx is not installed even on a machine that has it in the canonical store.
         cx_check._cx_exe_with_tier = lambda: ("cx", "path")
         cx_check._read_hook_input = lambda: hook_input
@@ -340,6 +344,7 @@ class GateKeepsDenyingWhenSecretsOn(_TempHome):
         finally:
             cx_check._read_hook_input, cx_check.shutil.which, sys.argv = orig
             cx_check._cx_exe_with_tier = orig_exe
+            cx_check._COPILOT_CLI_MODE = orig_mode
         out = buf.getvalue().strip()
         return (json.loads(out) if out else None), code
 
@@ -441,6 +446,24 @@ class CxRunShSeeds(unittest.TestCase):
             subprocess.run([_BASH, CX_RUN_SH, "hooks", "copilot-cli-stop"], input=b"{}", env=env,
                            capture_output=True, timeout=60)
             self.assertTrue(os.path.isfile(os.path.join(home, ".checkmarx", "cx-onboarding.properties")))
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_terminal_call_seeds_the_user_copy(self):
+        # Contrast for test_vscode_call_does_not_seed: the same call from the terminal Copilot CLI DOES seed,
+        # so "not seeded" in the VS Code test is the VS Code rule at work and not a broken seeding step.
+        home = tempfile.mkdtemp(prefix="cx-switches-runseed-cli-")
+        try:
+            stub = os.path.join(home, "cx-stub")
+            with open(stub, "w", newline="\n") as f:
+                f.write("#!/bin/sh\ncat >/dev/null\n")
+            os.chmod(stub, os.stat(stub).st_mode | stat.S_IXUSR)
+            env = _home_env(home)
+            env.pop("GITHUB_COPILOT_INTEGRATION_ID", None)
+            env.update({"CX_BINARY": stub, "PLUGIN_ROOT": os.path.join(home, "copilot-plugin")})
+            subprocess.run([_BASH, CX_RUN_SH, "hooks", "copilot-cli-stop"], input=b"{}", env=env,
+                           capture_output=True, timeout=60)
+            self.assertTrue(os.path.exists(os.path.join(home, ".checkmarx", "cx-onboarding.properties")))
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
