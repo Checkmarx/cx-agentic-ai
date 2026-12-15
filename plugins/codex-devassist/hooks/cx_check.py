@@ -1778,9 +1778,126 @@ def _is_bootstrap_command(hook_input):
     return candidate is not None and candidate == expected
 
 
+# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
+# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Codex in VS
+# Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code choice reaches
+# them. Read only when the host is the Codex VS Code extension (_codex_host) - the terminal CLI, IntelliJ and
+# the desktop app never read it, so they stay exactly as they were. In VS Code Self-Healing is OFF BY DEFAULT:
+# an absent, unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that
+# sets cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+_IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
+_IDE_CONFIG_MAX_BYTES = 8192
+_IDE_SCHEMA_VERSION = "1"
+
+# Where a Codex hook runs. Every Codex host runs this plugin from the same ~/.codex/plugins/cache folder, so
+# PLUGIN_ROOT cannot tell them apart; neither can the rollout's "source" (terminal and IntelliJ report
+# "vscode" too) nor TERM_PROGRAM / VSCODE_* (the integrated terminal sets them). Codex's "originator" can:
+#   1. CODEX_INTERNAL_ORIGINATOR_OVERRIDE, set by the VS Code extension on its app-server (hooks inherit it).
+#   2. else the "originator" on the first line of the rollout that the payload's transcript_path names:
+#      "codex_vscode" (VS Code extension), "codex-tui" (terminal), "JetBrains.<product>" (IntelliJ ...).
+# Both are undocumented Codex internals (the docs call the transcript format "not a stable interface") and
+# may change in a release, so anything unrecognised or unreadable is NOT VS Code and keeps scanning as before.
+# Kept in step with hooks/_cx_ide_host.sh (cx_codex_host) and ast-cli's hostenv.CodexHost.
+_CODEX_VSCODE_ORIGINATOR = "codex_vscode"
+_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
+_ROLLOUT_HEAD_BYTES = 65536
+_ORIGINATOR_RE = re.compile(r'"originator"[ ]*:[ ]*"([^"]*)"')
+HOST_VSCODE = "vscode"
+HOST_OTHER = "other"
+
+
+def _rollout_originator(transcript_path):
+    """The "originator" on the first line of the rollout at transcript_path, lower-cased, or "" when the path
+    is missing/unreadable or the field is absent. Reads at most _ROLLOUT_HEAD_BYTES (the field comes before
+    the large base instructions). NEVER raises."""
+    try:
+        if not isinstance(transcript_path, str) or not transcript_path.strip():
+            return ""
+        # The path comes from the hook payload: normalise it and read only a regular file, never a
+        # directory, device or pipe a crafted payload could point at.
+        rollout_path = os.path.abspath(os.path.normpath(transcript_path.strip()))
+        if not os.path.isfile(rollout_path):
+            return ""
+        with open(rollout_path, "rb") as f:
+            head = f.read(_ROLLOUT_HEAD_BYTES)
+        first_line = head.split(b"\n", 1)[0].decode("utf-8", "replace")
+        m = _ORIGINATOR_RE.search(first_line)
+        return m.group(1).strip().lower() if m else ""
+    except Exception:
+        return ""
+
+
+def _codex_host(hook_input=None, environ=None):
+    """HOST_VSCODE, HOST_OTHER (a recognised non-VS Code host) or "" (unknown). NEVER raises."""
+    try:
+        environ = os.environ if environ is None else environ
+        originator = (environ.get(_ORIGINATOR_ENV) or "").strip().lower()
+        if not originator and isinstance(hook_input, dict):
+            originator = _rollout_originator(hook_input.get("transcript_path"))
+        if not originator:
+            return ""
+        return HOST_VSCODE if originator == _CODEX_VSCODE_ORIGINATOR else HOST_OTHER
+    except Exception:
+        return ""
+
+
+def _ide_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
+
+
+def _load_ide_config(path=None):
+    """{key: value} from the IDE state file (last occurrence wins, `#` lines skipped, BOM stripped),
+    or None when it is not VALID: missing, unreadable, undecodable, over 8 KB, or carrying a
+    cx_schema_version other than 1. `path` is a test hook. NEVER raises."""
+    try:
+        path = path or _ide_config_path()
+        # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
+        if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
+            return None
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        if raw is None:
+            return None
+        values = {}
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _sep, value = line.partition("=")
+            values[key.strip()] = value.strip()
+        if values.get("cx_schema_version", _IDE_SCHEMA_VERSION) != _IDE_SCHEMA_VERSION:
+            return None
+        return values
+    except Exception:
+        return None
+
+
+def _ide_self_healing_disabled():
+    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
+    ide = _load_ide_config()
+    if ide is None or "cx_self_healing_enabled" not in ide:
+        return True
+    return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
+
+
+def _is_self_healing_gated_tool(tool):
+    """apply_patch and the Checkmarx MCP tools (mcp__Checkmarx__*): everything this gate guards, which all
+    stand down together when VS Code Self-Healing is off. Another server's MCP tool is never stood down for.
+    NEVER raises."""
+    return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.lower().startswith("mcp__checkmarx__"))
+
+
 def cx_check():
     hook_input = _read_hook_input()
     tool = _tool_name(hook_input)
+
+    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Codex VS Code extension this plugin does NOTHING -
+    #    allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers apply_patch AND
+    #    the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off is never asked to sign
+    #    in. The login observer is not part of Self-Healing and runs as before. Every other Codex host never
+    #    reads the file. A missing or invalid file means OFF (see above).
+    if _is_self_healing_gated_tool(tool) and _codex_host(hook_input) == HOST_VSCODE and _ide_self_healing_disabled():
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+        return
 
     # 1. The bootstrap is the ONLY way out of the block — must be checked first.
     if _is_bootstrap_command(hook_input):
