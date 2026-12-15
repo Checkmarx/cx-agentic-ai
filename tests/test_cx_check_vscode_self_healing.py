@@ -312,9 +312,9 @@ class CopilotParent(_IdeHome):
 
 
 class IdeConfigValidity(_IdeHome):
-    def test_missing_file_is_invalid_and_on(self):
+    def test_missing_file_is_invalid_and_off(self):
         self.assertIsNone(cx_check._load_ide_config())
-        self.assertFalse(cx_check._ide_self_healing_disabled())
+        self.assertTrue(cx_check._ide_self_healing_disabled())
 
     def test_off_values(self):
         for value in ("false", "FALSE", "0", "no", "Off", "disabled", "  false  "):
@@ -326,9 +326,9 @@ class IdeConfigValidity(_IdeHome):
             self.write_ide("cx_self_healing_enabled=%s\n" % value)
             self.assertFalse(cx_check._ide_self_healing_disabled(), repr(value))
 
-    def test_missing_key_is_on(self):
+    def test_missing_key_is_off(self):
         self.write_ide("cx_schema_version=1\ncx_asca_scanner_enabled=true\n")
-        self.assertFalse(cx_check._ide_self_healing_disabled())
+        self.assertTrue(cx_check._ide_self_healing_disabled())
 
     def test_schema_absent_or_1_is_valid(self):
         self.write_ide("cx_self_healing_enabled=false\n")
@@ -336,16 +336,16 @@ class IdeConfigValidity(_IdeHome):
         self.write_ide(_IDE_OFF)
         self.assertIsNotNone(cx_check._load_ide_config())
 
-    def test_unknown_schema_is_invalid_and_on(self):
+    def test_unknown_schema_is_invalid_and_off(self):
         for schema in ("2", "1.0", "x", ""):
-            self.write_ide("cx_schema_version=%s\ncx_self_healing_enabled=false\n" % schema)
+            self.write_ide("cx_schema_version=%s\ncx_self_healing_enabled=true\n" % schema)
             self.assertIsNone(cx_check._load_ide_config(), schema)
-            self.assertFalse(cx_check._ide_self_healing_disabled(), schema)
+            self.assertTrue(cx_check._ide_self_healing_disabled(), schema)
 
     def test_oversized_file_is_invalid(self):
-        self.write_ide(_IDE_OFF + "#" * 8200 + "\n")
+        self.write_ide(_IDE_ON + "#" * 8200 + "\n")
         self.assertIsNone(cx_check._load_ide_config())
-        self.assertFalse(cx_check._ide_self_healing_disabled())
+        self.assertTrue(cx_check._ide_self_healing_disabled())
 
     def test_exactly_8kb_is_valid(self):
         body = _IDE_OFF
@@ -435,14 +435,19 @@ class SelfHealingOff(_IdeHome):
                                         copilot_cli=False)
         self.assertNotEqual(raw, "")
 
-    def test_on_missing_or_invalid_file_keeps_gating(self):
-        for body in (None, _IDE_ON, "cx_schema_version=2\ncx_self_healing_enabled=false\n",
-                     "cx_self_healing_enabled=nope\n"):
+    def test_off_by_default_without_a_valid_file_that_turns_it_on(self):
+        for body in (None, "cx_schema_version=2\ncx_self_healing_enabled=true\n", "cx_schema_version=1\n"):
             if body is None:
                 if os.path.exists(self.ide):
                     os.remove(self.ide)
             else:
                 self.write_ide(body)
+            raw, _parsed, code = self.gate(self._CLI_WRITE(), which=None, env=_VSCODE_ENV)
+            self.assertEqual((raw, code), ("", 0), body)
+
+    def test_on_when_the_file_turns_it_on_keeps_gating(self):
+        for body in (_IDE_ON, "cx_self_healing_enabled=nope\n"):
+            self.write_ide(body)
             _raw, parsed, code = self.gate(self._CLI_WRITE(), which=None, env=_VSCODE_ENV)
             self.assertEqual(code, 0, body)
             # Unchanged: the same flat Copilot CLI deny as the terminal gets.
@@ -532,16 +537,16 @@ class IdeHostHelper(_ShellHome):
 
     def test_self_healing_matches_python(self):
         cases = [
-            (None, False),
+            (None, True),
             (_IDE_ON, False),
             (_IDE_OFF, True),
             ("cx_self_healing_enabled= Disabled \n", True),
             ("﻿cx_schema_version=1\r\ncx_self_healing_enabled=OFF\r\n", True),
-            ("cx_schema_version=2\ncx_self_healing_enabled=false\n", False),
-            ("# cx_self_healing_enabled=false\n", False),
+            ("cx_schema_version=2\ncx_self_healing_enabled=true\n", True),
+            ("# cx_self_healing_enabled=true\n", True),
             ("cx_self_healing_enabled=false\ncx_self_healing_enabled=true\n", False),
             ("cx_self_healing_enabled=nope\n", False),
-            (_IDE_OFF + "#" * 8200 + "\n", False),
+            (_IDE_ON + "#" * 8200 + "\n", True),
         ]
         orig = cx_check._ide_config_path
         cx_check._ide_config_path = lambda: self.ide
@@ -630,9 +635,8 @@ class CxRunSh(_ShellHome):
     def test_vscode_passes_host_to_cx(self):
         # cx cannot see every VS Code signal itself, so cx_run.sh tells it, with or without an IDE file.
         payload = json.dumps(cli("create", {"path": "/a.py"}))
-        for ide in (None, _IDE_ON):
-            if ide is not None:
-                self.write_ide(ide)
+        for ide in (_IDE_ON,):
+            self.write_ide(ide)
             for sub in ("copilot-cli-pre-file-write", "copilot-cli-stop"):
                 self.run_cx(sub, payload, **_VSCODE_ENV)
                 self.assertEqual(self.host_seen(), "vscode", (ide, sub))
@@ -640,6 +644,7 @@ class CxRunSh(_ShellHome):
                     self.assertEqual(f.read(), payload, (ide, sub))
 
     def test_vscode_cli_session_by_integration_id_passes_host(self):
+        self.write_ide(_IDE_ON)
         self.run_cx("copilot-cli-pre-file-write", json.dumps(cli("create", {"path": "/a.py"})),
                     GITHUB_COPILOT_INTEGRATION_ID="vscode-chat")
         self.assertEqual(self.host_seen(), "vscode")

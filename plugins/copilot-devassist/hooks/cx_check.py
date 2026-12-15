@@ -988,8 +988,9 @@ def _load_scanner_switches(path=None):
 # Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. GitHub
 # Copilot in VS Code loads this same plugin and runs these same hooks, so the file is how the user's
 # VS Code choice reaches them. Read only when the host is VS Code (_in_vscode) — the terminal Copilot
-# CLI never reads it, so the CLI stays exactly as it was. "Missing file = ON": an absent, unreadable,
-# oversized or unknown-schema file, a missing key or any value outside _FALSE_VALUES all mean enabled.
+# CLI never reads it, so the CLI stays exactly as it was. In VS Code Self-Healing is OFF BY DEFAULT: an
+# absent, unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that
+# sets cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
 _IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
 _IDE_CONFIG_MAX_BYTES = 8192
 _IDE_SCHEMA_VERSION = "1"
@@ -1026,9 +1027,11 @@ def _load_ide_config(path=None):
 
 
 def _ide_self_healing_disabled():
-    """True only when the IDE state file is valid AND cx_self_healing_enabled is explicitly false."""
+    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
     ide = _load_ide_config()
-    return ide is not None and ide.get("cx_self_healing_enabled", "").strip().lower() in _FALSE_VALUES
+    if ide is None or "cx_self_healing_enabled" not in ide:
+        return True
+    return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
 
 
 # The shared opening of every _oauth_recovery_bullet branch — one copy, so a wording change cannot
@@ -1977,10 +1980,11 @@ def cx_check():
     global _COPILOT_CLI_MODE
     _COPILOT_CLI_MODE = ("--copilot-cli" in sys.argv[1:]) or _is_copilot_cli_input(hook_input)
 
-    # 0. VS Code "Checkmarx Self-Healing" unticked → the plugin does NOTHING in VS Code: allow at
-    #    once, before the bootstrap, CX_BINARY, version, auth and licence checks. Emits no JSON — an
-    #    explicit allow would also skip VS Code's own tool-confirmation prompt. A missing/invalid IDE
-    #    state file means ON (today's behaviour). The terminal Copilot CLI never reaches this read.
+    # 0. VS Code "Checkmarx Self-Healing" off → the plugin does NOTHING in VS Code: allow at once,
+    #    before the bootstrap, CX_BINARY, version, auth and licence checks. Emits no JSON — an explicit
+    #    allow would also skip VS Code's own tool-confirmation prompt. Self-Healing is OFF by default: a
+    #    missing/invalid IDE state file means OFF; only a valid file that turns it on keeps the plugin
+    #    working. The terminal Copilot CLI never reaches this read.
     if _COPILOT_CLI_MODE:
         _log_host_detect(hook_input, tool)
     if _COPILOT_CLI_MODE and _in_vscode(hook_input) and _ide_self_healing_disabled():
