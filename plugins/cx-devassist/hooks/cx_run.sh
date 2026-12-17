@@ -66,7 +66,7 @@ case "${1:-} ${2:-}" in
             . "$_CXRUN_DIR/_cx_ide_host.sh"
             # VS Code or a JetBrains IDE (chat or terminal): each reads its own file, with its own default when the
             # file is missing. Neither: the standalone CLI, never gated.
-            if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name" "$_cxide_default"; then
+            if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name"; then
                 cat >/dev/null 2>&1
                 exit 0
             fi

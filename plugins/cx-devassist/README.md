@@ -244,13 +244,13 @@ MCP tools, or the session-stop hook.
 |---|---|---|---|---|
 | VS Code | the Claude Code VS Code extension | **Checkmarx Self-Healing → Enable Self-Healing** | `~/.checkmarx/cx-onboarding-ide.properties` | **off** |
 | JetBrains AI chat | the Claude Agent chat in a JetBrains IDE | **Enable Self-Healing** in the Checkmarx plugin settings | `~/.checkmarx/cx-onboarding-jetbrains.properties` | **off** |
-| JetBrains terminal | `claude` started in a JetBrains IDE's integrated terminal | the same JetBrains setting | `~/.checkmarx/cx-onboarding-jetbrains.properties` | **on** (scanning, as before) |
+| JetBrains terminal | `claude` started in a JetBrains IDE's integrated terminal | the same JetBrains setting | `~/.checkmarx/cx-onboarding-jetbrains.properties` | **off** |
 
 The file's `cx_self_healing_enabled` key decides when the file is present and valid:
 
 - `false`, `0`, `no`, `off` or `disabled` → Self-Healing **off**.
 - Any other value, including `true` → Self-Healing **on**.
-- A missing, unreadable, oversized or unknown-version file, or a file without the key, uses the default in the table.
+- A missing, unreadable, oversized or unknown-version file, or a file without the key, means Self-Healing is **off**.
 
 **When Self-Healing is off** (the file-write and Checkmarx MCP hooks allow at once, with no scan or policy check):
 

@@ -57,8 +57,8 @@ The same setting applies to Claude Code hosted by a JetBrains IDE, read from
 - JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat` with `CLAUDE_CODE_ENTRYPOINT=sdk-*`.
   **Default: off.** A missing, invalid or key-less file means Self-Healing is off until the user turns it on.
 - JetBrains terminal: `CLAUDE_CODE_ENTRYPOINT=cli` with `TERMINAL_EMULATOR` containing `JetBrains`, and not
-  started from a VS Code terminal (`TERM_PROGRAM=vscode`). **Default: on.** A missing, invalid or key-less
-  file keeps the existing CLI scanning. Only a valid file that sets a false value turns it off.
+  started from a VS Code terminal (`TERM_PROGRAM=vscode`).
+  **Default: off**, as in the chat: a missing, invalid or key-less file means Self-Healing is off.
 - A valid file's `cx_self_healing_enabled` key decides the same way as in VS Code: a false value is off, any
   other value is on.
 - The standalone `claude` CLI outside a JetBrains or VS Code host is unchanged.
@@ -66,6 +66,25 @@ The same setting applies to Claude Code hosted by a JetBrains IDE, read from
   the native scan; without it the plugin's own stand-down still works.
 
 ### Changed in codex-devassist — Unreleased
+
+#### Added — Checkmarx Self-Healing setting for Codex in JetBrains IDEs (AST-200415)
+
+The Checkmarx Self-Healing setting of the Checkmarx plugin for JetBrains now applies to Codex hosted by a
+JetBrains IDE, read from `~/.checkmarx/cx-onboarding-jetbrains.properties` (the file Claude Code already
+uses there). When it is off the plugin does nothing on `apply_patch` or a Checkmarx MCP call (the hooks allow
+at once, `cx_run.sh` skips the native scan). The login recorder and the Stop hook are unchanged.
+
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat`, or rollout originator `air-plugin:idea`, `IntelliJ Air`
+  or `JetBrains.<product>`. Default when the file is missing, invalid or has no key: **off**.
+- JetBrains terminal: originator `codex-tui`, `TERMINAL_EMULATOR` containing `jetbrains`, and not started
+  from a VS Code terminal (`TERM_PROGRAM=vscode`). Default: **off**, the same as the chat.
+- The standalone `codex` CLI matches neither rule and is unchanged.
+- `gate_decision` log events carry `host` (`vscode`, `jetbrains-chat`, `jetbrains-terminal`).
+- The shell stage hands the host to `cx` in `CX_CODEX_HOST` (now also `jetbrains-chat` and
+  `jetbrains-terminal`). Needs ast-cli with Codex-in-JetBrains support to apply the file's scanner flags and
+  severity threshold in the native scan and to label telemetry; without it the plugin's own stand-down still
+  works.
+- Tests: `tests/test_cx_check_jetbrains_self_healing_codex.py`.
 
 #### Added — user-editable onboarding config and scanner switches (port of the Claude / Copilot plugins)
 

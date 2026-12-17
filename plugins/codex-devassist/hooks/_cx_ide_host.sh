@@ -1,51 +1,69 @@
-# _cx_ide_host.sh - Codex host detection and the VS Code "Checkmarx Self-Healing" switch, for the shell stage
-# (cx_run.sh). POSIX sh; sourced, never executed.
-#
-# The SAME rules as cx_check.py (_codex_host / _load_ide_config / _ide_self_healing_disabled), kept cheap
-# enough to run on every hook: one env test, and the rollout and the IDE file are only read when needed.
-#
-# Host rule. Every Codex host (VS Code extension, terminal CLI, IntelliJ, desktop app) runs this plugin from
-# the SAME ~/.codex/plugins/cache folder, so PLUGIN_ROOT cannot tell them apart. Neither can the rollout's
-# "source" field (terminal and IntelliJ report "vscode" too) nor TERM_PROGRAM / VSCODE_* (the integrated
-# terminal sets them). What does differ is Codex's "originator":
-#   1. CODEX_INTERNAL_ORIGINATOR_OVERRIDE, set by the VS Code extension on its app-server (hooks inherit it):
-#      "codex_vscode" is VS Code, any other value is not.
-#   2. else the "originator" on the first line of the rollout the hook payload's transcript_path points to:
-#      "codex_vscode" (VS Code extension), "codex-tui" (terminal), "JetBrains.<product>" (IntelliJ ...).
-# Both are undocumented Codex internals and may change in a release, so anything unrecognised or unreadable
-# is NOT VS Code and keeps scanning exactly as before.
+# Codex host detection and IDE Self-Healing configuration for cx_run.sh.
+# POSIX sh; sourced, not executed.
 
-# Prints the host for the hook payload in $1: "vscode", "other" (a recognised non-VS Code host), or nothing
-# (unknown). Never fails.
+# Detects Codex host using originator and JetBrains environment markers.
+# Detection order: CODEX_INTERNAL_ORIGINATOR_OVERRIDE, then rollout originator.
+# JetBrains chat uses Air/JetBrains markers; terminal uses codex-tui and a
+# JetBrains terminal marker, excluding VS Code terminals.
+# Unknown hosts retain existing scanning behaviour.
+
+# Prints: vscode, jetbrains-chat, jetbrains-terminal, other, or empty (unknown).
+# Uses the same host-detection rules as cx_check.py.
+
 cx_codex_host() {
-    _cxh_o=$(printf '%s' "${CODEX_INTERNAL_ORIGINATOR_OVERRIDE:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' \t')
-    if [ -n "$_cxh_o" ]; then
-        if [ "$_cxh_o" = codex_vscode ]; then printf 'vscode'; else printf 'other'; fi
-        return 0
+    _cxh_o=$(printf '%s' "${CODEX_INTERNAL_ORIGINATOR_OVERRIDE:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' 	')
+    if [ -z "$_cxh_o" ]; then
+        # Read the rollout path from the hook payload.
+        _cxh_t=$(printf '%s' "${1:-}" | grep -o '"transcript_path"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*"//; s/"$//' | tr '\' '/')
+        if [ -n "$_cxh_t" ] && [ -f "$_cxh_t" ] && [ -r "$_cxh_t" ]; then
+            # Read the originator from the rollout's first line.
+            _cxh_o=$(head -c 65536 "$_cxh_t" 2>/dev/null | head -n 1 | grep -o '"originator"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*"//; s/"$//' | tr '[:upper:]' '[:lower:]')
+        fi
     fi
-    # transcript_path from the JSON payload; every backslash (JSON-escaped Windows path) becomes a slash.
-    _cxh_t=$(printf '%s' "${1:-}" | grep -o '"transcript_path"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*"//; s/"$//' | tr '\134' '/')
-    [ -n "$_cxh_t" ] && [ -f "$_cxh_t" ] && [ -r "$_cxh_t" ] || return 0
-    # The first line is large (it embeds the base instructions) but "originator" comes before them.
-    _cxh_v=$(head -c 65536 "$_cxh_t" 2>/dev/null | head -n 1 | grep -o '"originator"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*"//; s/"$//' | tr '[:upper:]' '[:lower:]')
-    [ -n "$_cxh_v" ] || return 0
-    if [ "$_cxh_v" = codex_vscode ]; then printf 'vscode'; else printf 'other'; fi
+    if [ "$_cxh_o" = codex_vscode ]; then printf 'vscode'; return 0; fi
+    # Identify JetBrains AI chat.
+    _cxh_origin=$(printf '%s' "${IJ_MCP_LAUNCH_ORIGIN:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' 	')
+    if [ "$_cxh_origin" = air-chat ]; then printf 'jetbrains-chat'; return 0; fi
+    case "$_cxh_o" in
+        air-plugin* | jetbrains.* | intellij*) printf 'jetbrains-chat'; return 0 ;;
+    esac
+    # Identify JetBrains terminal sessions, excluding VS Code terminals.
+    if [ "$_cxh_o" = codex-tui ]; then
+        _cxh_em=$(printf '%s' "${TERMINAL_EMULATOR:-}" | tr '[:upper:]' '[:lower:]')
+        _cxh_tp=$(printf '%s' "${TERM_PROGRAM:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' 	')
+        case "$_cxh_em" in
+            *jetbrains*)
+                if [ "$_cxh_tp" != vscode ]; then printf 'jetbrains-terminal'; return 0; fi
+                ;;
+        esac
+    fi
+    if [ -n "$_cxh_o" ]; then printf 'other'; fi
     return 0
 }
 
-# 0 (Self-Healing OFF) unless ~/.checkmarx/cx-onboarding-ide.properties is VALID (exists, readable, <= 8 KB,
-# cx_schema_version absent or 1) AND sets cx_self_healing_enabled to anything but false/0/no/off/disabled
-# (trimmed, case-insensitive). Self-Healing is OFF BY DEFAULT in VS Code: a missing file, unknown schema or
-# missing key is OFF; only a valid file that turns it on returns 1 (ON). `key=value` lines, `#` comment
-# lines, UTF-8 BOM and CRLF tolerated, last one wins.
-# Home mirrors Python's os.path.expanduser("~"): USERPROFILE on Windows, HOME elsewhere.
+# Sets _cxide_name for supported IDE hosts. Returns 1 for other hosts.
+cx_codex_host_file() {
+    case "${1:-}" in
+        vscode)                            _cxide_name=cx-onboarding-ide.properties ;;
+        jetbrains-chat | jetbrains-terminal) _cxide_name=cx-onboarding-jetbrains.properties ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# Returns 0 when Self-Healing is OFF, 1 when ON.
+# Missing, unreadable, oversized or invalid files, unsupported schemas, and
+# missing keys default to OFF. Supports schema v1, files up to 8 KB,
+# comments, UTF-8 BOM, CRLF and last-key-wins parsing.
+# false, 0, no, off and disabled mean OFF; other values mean ON.
+# Uses USERPROFILE on Windows and HOME on other platforms.
 cx_ide_self_healing_off() {
     case "$(uname -s 2>/dev/null)" in
         MINGW* | MSYS* | CYGWIN*) _cxide_home="${USERPROFILE:-${HOME:-}}" ;;
         *)                        _cxide_home="${HOME:-}" ;;
     esac
     [ -n "$_cxide_home" ] || return 0
-    _cxide_file="$_cxide_home/.checkmarx/cx-onboarding-ide.properties"
+    _cxide_file="$_cxide_home/.checkmarx/${1:-cx-onboarding-ide.properties}"
     [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return 0
     _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return 0
     [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return 0
@@ -64,10 +82,14 @@ cx_ide_self_healing_off() {
             if (k == "cx_self_healing_enabled") { heal = tolower(v); has_heal = 1 }
         }
         END {
-            if (has_schema && schema != "1") print "off"
-            else if (!has_heal) print "off"
+            if (has_schema && schema != "1") print "unset"
+            else if (!has_heal) print "unset"
             else if (heal ~ /^(false|0|no|off|disabled)$/) print "off"
             else print "on"
         }' "$_cxide_file" 2>/dev/null)
-    [ "$_cxide_state" = off ]
+    case "$_cxide_state" in
+        off) return 0 ;;
+        on)  return 1 ;;
+    esac
+    return 0
 }

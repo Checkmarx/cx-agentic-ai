@@ -1,36 +1,19 @@
 #!/bin/sh
-# cx_run.sh — run the SAME cx the gate validates, resolved by ABSOLUTE path where possible so the
-# stage-2 scanner (and the agent's own cx commands) do NOT depend on PATH. A freshly-installed cx in
-# the canonical store is usable immediately, even before this session's frozen PATH can see it
-# (setx / shell-profile changes only affect FUTURE sessions). Resolution precedence mirrors
-# hooks/cx_check.py _cx_exe():  CX_BINARY (pin) -> canonical store -> PATH.
-# When cx resolves, it is exec'd transparently (stdin/stdout/stderr and exit code preserved) — EXCEPT
-# for two cases:
-#   - The two blocking scan subcommands (…pre-tool-use / …pre-file-write), where stdout and the exit
-#     code are captured (not exec'd) just long enough to record the native scanner's own allow/deny to
-#     checkmarx-devassist.jsonl via cx_log.py, then relayed unchanged. stderr still streams through live.
-#   - `mcp bridge` — this is THE command .mcp.json / config.toml's [mcp_servers.Checkmarx] declares
-#     as the MCP server itself, spawned by the host CLI outside the hook system entirely (no
-#     PreToolUse gate runs first). A resolved cx that is below the minimum version or missing the
-#     `mcp bridge` subcommand must NOT be exec'd blindly: it would die on cobra's "unknown command"
-#     error before/during the JSON-RPC initialize handshake, which the host CLI would surface as a
-#     generic, undiagnosable connection failure. So this
-#     one case is version/capability-checked first (scripts/cx-mcp-guard.sh, the same decision
-#     cx-bootstrap.sh's verify() and cx_check.py's gate already make) and the exact outcome is logged
-#     to checkmarx-devassist.jsonl via cx_log.py — on success as well as denial — before exec'ing or refusing.
-#
-# When cx CANNOT be resolved at all, the fail mode depends on the sub-command so a missing cx is
-# never a silent fail-OPEN on the scan path:
-#   - Blocking PreToolUse scanners (…pre-tool-use / …pre-file-write) -> emit a deny JSON + exit 2
-#     (fail CLOSED, mirroring cx_check.sh's no-Python deny) so the tool call is BLOCKED, unscanned.
-#   - Advisory lifecycle hooks (…stop / …idle / …prompt-submit) -> exit 0 (non-blocking by design;
-#     a fail-closed prompt-submit would deadlock the user before they could even install cx).
-#   - Anything else (mcp bridge, scan, auth, configure, version, …) -> stderr error + exit 1.
+# cx_run.sh — resolve the same cx binary as the gate: CX_BINARY -> canonical store -> PATH.
+# Prefer absolute paths so newly installed binaries work before PATH changes take effect.
+# Run transparently except:
+#   - Blocking scan hooks: capture stdout and exit code for audit logging, then relay unchanged.
+#   - mcp bridge: validate version and command support with cx-mcp-guard.sh, log the decision,
+#     then exec or refuse. MCP server startup bypasses hook gates, so this prevents opaque
+#     connection failures during initialization.
+# If cx is unavailable:
+#   - Blocking scan hooks deny (exit 2).
+#   - Advisory lifecycle hooks allow (exit 0).
+#   - All other commands fail (exit 1).
 set -u
 
-# OS detection mirrors cx_check.py's `os.name == "nt"`: on Windows the canonical store is under
-# %LOCALAPPDATA%; on Unix it is ~/.checkmarx/bin. Keeping the two adapters OS-consistent avoids the
-# resolution drift where the gate validates one cx but stage-2 runs another (a silent fail-open).
+# Match cx_check.py OS detection and canonical paths: %LOCALAPPDATA% on Windows,
+# ~/.checkmarx/bin on Unix. Keep both resolvers aligned to prevent binary mismatches.
 case "$(uname -s 2>/dev/null)" in
     MINGW* | MSYS* | CYGWIN*) _CX_WINDOWS=1 ;;
     *)                        _CX_WINDOWS=0 ;;
@@ -103,14 +86,12 @@ if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
     done
 fi
 
-# VS Code "Checkmarx Self-Healing" unticked -> in the Codex VS Code extension this plugin does NOTHING on a
-# file write or a Checkmarx MCP call: `hooks codex-pre-file-write` and `hooks codex-pre-tool-use` exit 0
-# without running cx (same rules as cx_check.py's _codex_host / _ide_self_healing_disabled). The Stop hook
-# and everything else run as before, and every other Codex host (terminal, IntelliJ, desktop app, an
-# unrecognised one) never reads the IDE file. The hook payload is read here ONCE (it carries
-# transcript_path, which names the host); later stages replay it instead of reading stdin again. The host is
-# also handed to cx in CX_CODEX_HOST so its own checks agree with this one; an unknown host clears it. A
-# missing helper (broken install) leaves Self-Healing ON, the earlier behaviour.
+# When Self-Healing is OFF in VS Code or JetBrains, pre-file-write and pre-tool-use
+# hooks allow operations without invoking cx. Missing IDE config defaults to OFF.
+# Other Codex hosts never read IDE config; Stop and other hooks remain unchanged.
+# Read the payload once and replay it downstream; pass the detected host via
+# CX_CODEX_HOST, clearing it when unknown. A missing helper preserves prior behaviour
+# (Self-Healing remains enabled).
 _CXRUN_HAVE_INPUT=0
 _CXRUN_INPUT=""
 case "${1:-} ${2:-}" in
@@ -127,7 +108,7 @@ case "${1:-} ${2:-}" in
                 CX_CODEX_HOST=$_CXRUN_HOST
                 export CX_CODEX_HOST
             fi
-            if [ "$_CXRUN_HOST" = vscode ] && cx_ide_self_healing_off; then
+            if cx_codex_host_file "$_CXRUN_HOST" && cx_ide_self_healing_off "$_cxide_name"; then
                 exit 0
             fi
         fi
