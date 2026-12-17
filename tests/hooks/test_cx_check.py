@@ -56,9 +56,13 @@ else:
 # they may have turned off would change gate verdicts). A missing user copy falls back to the bundled
 # file, where every scanner is enabled.
 cx_check._user_config_path = lambda: os.path.join(tempfile.gettempdir(), "cx-no-such-user-config.properties")
-# Same for the VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties): a developer who
-# unticked Self-Healing in VS Code would otherwise turn VS Code-shaped gate tests into an allow.
-cx_check._ide_config_path = lambda: os.path.join(tempfile.gettempdir(), "cx-no-such-ide-config.properties")
+# Same for the VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties). Self-Healing is OFF by
+# default in VS Code (AST-197326), so a missing file would turn VS Code-shaped gate tests into an allow. Pin a
+# valid file that turns Self-Healing ON, so these tests exercise the gate.
+_IDE_ON_FILE = os.path.join(tempfile.gettempdir(), "cx-test-ide-self-healing-on.properties")
+with open(_IDE_ON_FILE, "w", encoding="utf-8") as _f:
+    _f.write("cx_schema_version=1\ncx_self_healing_enabled=true\n")
+cx_check._ide_config_path = lambda: _IDE_ON_FILE
 
 BOOTSTRAP = cx_check._bootstrap_script_path()
 CX_CHECK_SH = os.path.join(_HOOKS_DIR, "cx_check.sh")
