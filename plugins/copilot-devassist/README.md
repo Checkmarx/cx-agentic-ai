@@ -228,9 +228,9 @@ runs), the gate promotes it to *confirmed* on the next successful authenticated 
 logged-out deny offers up to 3 confirmed pairs as choices the developer picks from — never auto-used.
 Stored in `cx_login_history.json` in the gate's private `0700` state dir (honours `CX_LOG_DIR`).
 
-The observer is **not** a gate: it emits no decision and exits 0 on every path, including a missing
-Python or an unwritable state dir. It cannot block a command. OAuth only — an API-key setup
-(`cx configure set --prop-name cx_apikey …`) carries no URL/tenant to record.
+The shell hook leaves permission decisions to Copilot. For recognized Copilot CLI OAuth commands,
+it adds available agent, plugin, and session metadata when the installed CLI supports the flags.
+API-key setup carries no OAuth URL or tenant to record.
 
 ---
 

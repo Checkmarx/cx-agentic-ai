@@ -87,6 +87,53 @@ elif command -v cx >/dev/null 2>&1; then
     _CX_RESOLVED_TIER="path"
 fi
 
+# First-run seeding of ~/.checkmarx/cx-onboarding.properties. Every cx_run.sh call (including the MCP
+# bridge spawn at session start, which fires before any apply_patch hook) is a chance to create the
+# user copy after an install. The cheap file test keeps the Python spawn off the hot path once the file
+# exists; cx_check.py owns the real path and NEVER overwrites, so a false "missing" (e.g. HOME and
+# USERPROFILE disagreeing) only costs one harmless no-op spawn. Best-effort, never blocks. Stdin is not
+# read for this.
+if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
+    && [ ! -f "${USERPROFILE:-/nonexistent}/.checkmarx/cx-onboarding.properties" ]; then
+    _CXRUN_SEED_DIR=$(cd "$(dirname "$0")" && pwd)
+    for _cxrun_py in python3 python "py -3"; do
+        command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+        # shellcheck disable=SC2086
+        $_cxrun_py "$_CXRUN_SEED_DIR/cx_check.py" seed-user-config >/dev/null 2>&1 </dev/null && break
+    done
+fi
+
+# VS Code "Checkmarx Self-Healing" unticked -> in the Codex VS Code extension this plugin does NOTHING on a
+# file write or a Checkmarx MCP call: `hooks codex-pre-file-write` and `hooks codex-pre-tool-use` exit 0
+# without running cx (same rules as cx_check.py's _codex_host / _ide_self_healing_disabled). The Stop hook
+# and everything else run as before, and every other Codex host (terminal, IntelliJ, desktop app, an
+# unrecognised one) never reads the IDE file. The hook payload is read here ONCE (it carries
+# transcript_path, which names the host); later stages replay it instead of reading stdin again. The host is
+# also handed to cx in CX_CODEX_HOST so its own checks agree with this one; an unknown host clears it. A
+# missing helper (broken install) leaves Self-Healing ON, the earlier behaviour.
+_CXRUN_HAVE_INPUT=0
+_CXRUN_INPUT=""
+case "${1:-} ${2:-}" in
+    "hooks codex-pre-file-write" | "hooks codex-pre-tool-use")
+        _CXRUN_INPUT=$(cat)
+        _CXRUN_HAVE_INPUT=1
+        unset CX_CODEX_HOST
+        _CXRUN_HOSTDIR=$(cd "$(dirname "$0")" && pwd)
+        if [ -n "$_CXRUN_HOSTDIR" ] && [ -f "$_CXRUN_HOSTDIR/_cx_ide_host.sh" ]; then
+            # shellcheck source=_cx_ide_host.sh
+            . "$_CXRUN_HOSTDIR/_cx_ide_host.sh"
+            _CXRUN_HOST=$(cx_codex_host "$_CXRUN_INPUT")
+            if [ -n "$_CXRUN_HOST" ]; then
+                CX_CODEX_HOST=$_CXRUN_HOST
+                export CX_CODEX_HOST
+            fi
+            if [ "$_CXRUN_HOST" = vscode ] && cx_ide_self_healing_off; then
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
 # Whether this invocation IS the blocking scan decision (pre-tool-use / pre-file-write) — the same
 # substring match used below in the cx-unresolved branch, kept in lockstep with it. Advisory
 # lifecycle hooks (stop/idle/prompt) are not security decisions and stay on the plain exec fast path.
@@ -102,6 +149,44 @@ case "${1:-} ${2:-}" in
     *)            _CXRUN_MCP=0 ;;
 esac
 
+# Dev Assist analytics context for `cx hooks` (ast-cli adds these to its scan/remediation telemetry).
+# hooks/cx_telemetry.py writes the file in this plugin's state dir — the same dir cx_check.py uses —
+# with values restricted to [A-Za-z0-9._+-]. It is PARSED here, never sourced, and only the three known
+# keys are exported. A missing or unreadable file exports nothing; telemetry just lacks those fields.
+# A scan can run before the readiness gate's detached worker writes the file, so the first scan hook
+# writes it itself, with a bounded local version probe.
+case "$0" in
+    */*)  _CXRUN_DIR=${0%/*} ;;
+    *\\*) _CXRUN_DIR=${0%\\*} ;;
+    *)    _CXRUN_DIR=. ;;
+esac
+_CXRUN_HOME="${HOME:-}"
+if [ "$_CX_WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
+    _CXRUN_HOME="$USERPROFILE"
+fi
+_CXRUN_STATE_DIR="${CX_LOG_DIR:-$_CXRUN_HOME/.checkmarx/agent-logs/codex}"
+if [ "$_CXRUN_SCAN" = 1 ] && [ -n "$CX_RESOLVED" ] && [ "${CX_TELEMETRY_DISABLE:-}" != 1 ] \
+    && [ ! -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
+    for _cxrun_py in python3 python "py -3"; do
+        command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+        # shellcheck disable=SC2086
+        $_cxrun_py "$_CXRUN_DIR/cx_telemetry.py" hook-context --client codex \
+            --state-dir "$_CXRUN_STATE_DIR" >/dev/null 2>&1 </dev/null && break
+    done
+fi
+if [ -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
+    while IFS='=' read -r _cxrun_key _cxrun_val; do
+        case "$_cxrun_key" in
+            CX_AGENT_VERSION | CX_PLUGIN_VERSION | CX_PLUGIN_TYPE)
+                case "$_cxrun_val" in
+                    *[!A-Za-z0-9._+-]*) : ;;
+                    *) export "$_cxrun_key=$_cxrun_val" ;;
+                esac
+                ;;
+        esac
+    done < "$_CXRUN_STATE_DIR/cx_telemetry_context"
+fi
+
 if [ -n "$CX_RESOLVED" ]; then
     if [ "$_CXRUN_SCAN" = 1 ]; then
         # Capture (rather than exec) ONLY for the blocking scan decision, so this wrapper can observe
@@ -109,7 +194,7 @@ if [ -n "$CX_RESOLVED" ]; then
         # nothing downstream could ever see or log the actual vulnerability/policy block (AST-162014).
         # stderr still streams straight through (command substitution only captures stdout); stdin is
         # read once here and replayed to cx unchanged.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_OUTPUT=$(printf '%s' "$_CXRUN_INPUT" | "$CX_RESOLVED" "$@")
         _CXRUN_STATUS=$?
 
@@ -255,7 +340,7 @@ case "${1:-} ${2:-}" in
         # never run through the Bash tool (the deadlock). Read stdin ONLY now — safe because cx was
         # never exec'd (resolution failed above), so nothing downstream consumes it. The shared matcher
         # (mirroring cx_check.sh / cx_check.py) keeps the two shell stages from drifting.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_DIR=$(cd "$(dirname "$0")" && pwd)
         if [ -n "$_CXRUN_DIR" ] && [ -f "$_CXRUN_DIR/_cx_bootstrap_match.sh" ]; then
             . "$_CXRUN_DIR/_cx_bootstrap_match.sh"

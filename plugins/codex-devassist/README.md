@@ -10,7 +10,7 @@ authenticating with Checkmarx One. Once in place, the plugin runs automatically 
 Checkmarx MCP tool call Codex CLI performs. Shell commands are **not** gated — see
 [Realtime Scanners](#realtime-scanners) below.
 
-> **Minimum `cx` CLI version: 2.3.67.** This plugin's native scanner calls `cx hooks
+> **Minimum `cx` CLI version: 2.3.75.** This plugin's native scanner calls `cx hooks
 > codex-pre-tool-use` / `codex-pre-file-write` / `codex-stop`, which ship starting with the `2.3.67`
 > GA release (`scripts/cx-min-version`). A build below this floor, or one otherwise missing these
 > subcommands, is reported `incapable` and the gate correctly **fails closed** (blocks every gated
@@ -29,6 +29,9 @@ This plugin currently runs the following scanners on `apply_patch`, Codex's file
 - **ASCA** (SAST) — source code
 - **OSS** (SCA) — dependency manifests
 - **KICS** (IaC) — infrastructure-as-code files
+
+Secret detection is available on demand through the `$cx-devassist-secrets` skill; whether the write
+hook also scans for secrets depends on the `cx` build.
 
 They run through the native `cx hooks codex-*` subcommands, gated by a readiness check that proves cx
 is present, current, capable, and authenticated before any content is scanned. **Shell commands
@@ -141,6 +144,40 @@ configured, sensible defaults are applied.
 | `CX_REQUIRE_CHECKSUM=1` | Make `cx-bootstrap.sh` refuse to install an asset it can't checksum-verify. |
 | `CX_ALLOW_UNSCANNED=1` | Enables an audited emergency bypass that runs the action without scanning and records the action in the audit log. |
 
+### Scanner switches and severity threshold
+
+On first run the plugin copies its bundled `config/cx-onboarding.properties` to
+`~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`).
+Edit that **user copy**: it is never overwritten, and a plugin update only appends settings it newly
+introduced. The file is shared with the other Checkmarx plugins on the machine. A valid `cx_base_auth_uri`
+/ `cx_tenant` in the user copy wins over the bundled value, per key.
+
+```properties
+cx_asca_scanner_enabled=true
+cx_sca_scanner_enabled=true
+cx_kics_scanner_enabled=true
+cx_secret_scanner_enabled=true
+cx_severity_threshold=high
+```
+
+**Scanner switches.** Every scanner is on by default; only `false`/`0`/`no`/`off`/`disabled` turns one off
+(a typo can never disable scanning). A disabled scanner's `cx-devassist-*` skill is skipped. The plugin
+gate never reads a switch and a switch never makes a hook deny. Whether the native `cx hooks codex-*`
+scan also skips a disabled engine depends on the `cx` build.
+
+**Severity threshold.** By default the gate blocks, and the skills report and fix, only **Critical** and
+**High** findings.
+
+| Value | Blocks |
+|---|---|
+| *(not set)*, blank, invalid, `high` | Critical, High |
+| `critical` | Critical |
+| `medium` | Critical, High, Medium |
+| `low` | Critical, High, Medium, Low |
+
+Malicious packages are always blocked. Needs a `cx` build with Codex severity-threshold support; an
+older `cx` blocks at every severity (the skills still apply the threshold).
+
 ## Triggering Scans
 
 Checkmarx Realtime scanners run automatically on every `apply_patch` call and Checkmarx MCP tool call
@@ -151,7 +188,8 @@ OSS-Realtime scanner runs. When you ask to scan an IaC file (Dockerfile, `.tf`, 
 KICS scanner runs.
 
 You can run the ASCA, OSS, and KICS scanners explicitly by calling the dedicated skills
-`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (Codex CLI invokes
+`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (and secrets with
+`$cx-devassist-secrets`) (Codex CLI invokes
 skills with a **`$name`** prefix, not a `/slash-command` or `namespace:skill-name`).
 
 **Skill discovery caveat:** Codex CLI's confirmed skill-discovery paths are `.agents/skills` (repo,
@@ -264,7 +302,7 @@ The `cx` CLI itself updates independently. Run `$cx-cli-setup` if prompted, or m
 |---|---|---|---|
 | 1 | Message says cx CLI is not installed or cannot be found. | cx is missing, or the plugin cannot resolve its path. | Run `$cx-cli-setup`. If `cx version` still shows "command not found" (exit code 127) right after, that is expected — do not re-run the installer. Proceed to use the plugin and see if the error persists. |
 | 2 | Message says cx is older than the required version. | The installed cx is older than the minimum supported version for this plugin. | Run `$cx-cli-setup` — it detects the outdated build and upgrades automatically. Then restart the Codex CLI session so the remediation MCP picks up the new binary. |
-| 3 | Message says required scanner commands are missing (`incapable`). | The installed cx build predates `2.3.67` (or otherwise lacks the agent-security subcommands) but numerically looks fine. Re-running setup re-downloads the same build only if it's still pinned below the floor. | Run `$cx-cli-setup` to upgrade to `2.3.67` or later — see [External dependency](#external-dependency-cx-cli-capability). If you have access to a newer internal build already, set `CX_BINARY` to its absolute path instead. |
+| 3 | Message says required scanner commands are missing (`incapable`). | The installed cx build predates `2.3.67` (or otherwise lacks the agent-security subcommands) but numerically looks fine. Re-running setup re-downloads the same build only if it's still pinned below the floor. | Run `$cx-cli-setup` to upgrade to `2.3.75` or later — see [External dependency](#external-dependency-cx-cli-capability). If you have access to a newer internal build already, set `CX_BINARY` to its absolute path instead. |
 | 4 | Signed in but the very next action is immediately blocked. | Token propagation delay — the credential was just written but validation is still returning invalid. | Wait ~30–60s and retry the SAME action. Do NOT sign in again — each sign-in cancels the previous token and restarts the wait, creating a loop. |
 | 5 | Message says authentication to Checkmarx One failed. | Credential is missing, expired, or the tenant is unreachable. | Check the error text: `invalid`/`unauthorized`/`401` = credential — re-authenticate via `$cx-cli-setup`. `no such host`/`connection refused`/`timeout` = network — check firewall, proxy, and tenant URL. |
 | 6 | The Checkmarx MCP is not connected. | Remediation service started before cx was authenticated, or cannot reach the tenant URL. | Confirm cx sign-in is valid (`cx auth validate`), then restart the Codex CLI session so it re-spawns the MCP bridge. |
@@ -321,7 +359,8 @@ plugins/codex-devassist/
     ├── cx-cli-setup/            # guided cx install + authentication (router + references/)
     ├── cx-devassist-asca/       # on-demand SAST (ASCA) scan + remediation for source files
     ├── cx-devassist-sca/        # on-demand SCA (OSS) scan + remediation for dependency manifests
-    └── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    ├── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    └── cx-devassist-secrets/    # on-demand hardcoded-secret scan + remediation
 ```
 
 > Tests live at the **repo root** (`tests/`), outside the shipped plugin, so they aren't distributed.
