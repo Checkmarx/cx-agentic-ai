@@ -731,5 +731,22 @@ class HookContextWorkerTest(_TempDirs):
                 "CX_AGENT_VERSION=2.1.4", "CX_PLUGIN_VERSION=1.0.4", "CX_PLUGIN_TYPE=CLI"])
 
 
+class SecretsSkillReportTest(unittest.TestCase):
+    """The secrets skill reports an on-demand fix like the ASCA, KICS and SCA skills do."""
+
+    def test_each_secrets_skill_reports_with_its_own_agent_label(self):
+        labels = {"cx-devassist": ("Claude", "claude"), "codex-devassist": ("Codex", "codex")}
+        for plugin, (provider, leaf) in labels.items():
+            path = os.path.join(_ROOT, "plugins", plugin, "skills", "cx-devassist-secrets", "SKILL.md")
+            if not os.path.isfile(path):
+                continue
+            with self.subTest(plugin=plugin):
+                text = _read(path).decode("utf-8")
+                self.assertIn("--engine Secrets --scan-type secrets --ai-provider %s --agent %s-CLI" % (provider, provider), text)
+                self.assertIn("--type hooks-remediate --sub-type fixWithAIAssist", text)
+                self.assertIn("agent-logs/%s/cx_telemetry_context" % leaf, text)
+                self.assertIn('Besides the documented report in "Report an on-demand fix"', text)
+
+
 if __name__ == "__main__":
     unittest.main()
