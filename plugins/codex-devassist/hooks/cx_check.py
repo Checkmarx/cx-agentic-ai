@@ -2366,6 +2366,281 @@ def cx_record_login():
         _telemetry("note_login_command", _bash_command(hook_input))
 
 
+# --- Shell writes to scannable files -------------------------------------------------------------------
+#
+# The scan gate covers apply_patch. A model whose patch was denied can still write the same content with a
+# shell command (redirect, Set-Content, tee, a script ...), which no hook scans. Two best-effort measures
+# close most of that gap without a new hook entry:
+#   1. `shell-write-guard` (PreToolUse on Bash, via cx_record_login.sh): deny a shell command whose write
+#      TARGET is a file the Checkmarx engines scan, and tell the model to use apply_patch instead.
+#   2. `stop-sweep` (Stop, via cx_run.sh): scan the files the turn left behind as NEW untracked files that a
+#      shell write could have created, through the same `cx hooks codex-pre-file-write` scan, and make the
+#      model fix any finding before it stops.
+# Both are heuristics (Codex documents tool hooks as a guardrail, not an enforcement boundary) and both stand
+# down exactly where the apply_patch gate does: in VS Code with Self-Healing off. Everywhere else they run.
+
+_NULL_TARGETS = frozenset({"/dev/null", "nul", "$null", "/dev/stdout", "/dev/stderr", "/dev/tty", "&1", "&2"})
+_REDIRECT_RE = re.compile(r"""(?<![\d&<>|])>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s"'|;&<>()]+))""")
+_TOKEN_RE = re.compile(r"""\"([^\"]*)\"|'([^']*)'|(\S+)""")
+_TEE_RE = re.compile(r"\btee\b([^|;&\n]*)", re.IGNORECASE)
+_CMDLET_RE = re.compile(
+    r"\b(Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Copy-Item|Move-Item|Rename-Item|Export-Csv)\b([^|;&\n]*)",
+    re.IGNORECASE)
+_COPY_MOVE_RE = re.compile(r"(?:^|[|;&]\s*|\s)(cp|mv|copy|move|install)\s+([^|;&\n]*)", re.IGNORECASE)
+_SED_INPLACE_RE = re.compile(r"\bsed\s+(?:-\S*i\S*|--in-place\S*)\s+([^|;&\n]*)", re.IGNORECASE)
+_DOTNET_WRITE_RE = re.compile(r"""(?:WriteAll(?:Text|Lines|Bytes)|AppendAll(?:Text|Lines))\s*\(\s*(?:"([^"]+)"|'([^']+)')""",
+                              re.IGNORECASE)
+_PY_OPEN_WRITE_RE = re.compile(r"""\bopen\(\s*(?:"([^"]+)"|'([^']+)')\s*,\s*(?:"[wax][^"]*"|'[wax][^']*')""")
+_PY_PATH_WRITE_RE = re.compile(r"""\bPath\(\s*(?:"([^"]+)"|'([^']+)')\s*\)\.write_""")
+# PowerShell parameters that take a value; the ones in _CMDLET_PATH_PARAMS name the written path.
+_CMDLET_VALUE_PARAMS = frozenset({"-value", "-encoding", "-itemtype", "-stream", "-width", "-inputobject", "-filter",
+                                  "-newname"})
+_CMDLET_PATH_PARAMS = frozenset({"-path", "-filepath", "-literalpath", "-destination", "-name"})
+
+
+def _first_group(match):
+    for value in match.groups():
+        if value:
+            return value
+    return ""
+
+
+def _split_tokens(text):
+    return [_first_group(m) for m in _TOKEN_RE.finditer(text) if _first_group(m)]
+
+
+def _cmdlet_targets(cmdlet, args):
+    tokens = _split_tokens(args)
+    targets, positional, i = [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        low = token.lower()
+        if low.startswith("-") and len(token) > 1:
+            if low in _CMDLET_PATH_PARAMS and i + 1 < len(tokens):
+                targets.append(tokens[i + 1])
+                i += 2
+                continue
+            i += 2 if low in _CMDLET_VALUE_PARAMS else 1
+            continue
+        positional.append(token)
+        i += 1
+    if positional and not targets:
+        # Copy/Move/Rename-Item: <source> <destination> -> the destination is written. The others: the path.
+        targets.append(positional[-1] if cmdlet.lower() in ("copy-item", "move-item", "rename-item") else positional[0])
+    return targets
+
+
+def _shell_write_targets(command):
+    """The paths a shell command visibly writes (redirects, tee, PowerShell cmdlets, .NET and Python writes,
+    cp/mv, sed -i). Best effort: a path built at run time or hidden in a script is not seen. NEVER raises."""
+    try:
+        found = []
+        for m in _REDIRECT_RE.finditer(command):
+            found.append(_first_group(m))
+        for m in _TEE_RE.finditer(command):
+            found.extend(t for t in _split_tokens(m.group(1)) if not t.startswith("-"))
+        for m in _CMDLET_RE.finditer(command):
+            found.extend(_cmdlet_targets(m.group(1), m.group(2)))
+        for m in _COPY_MOVE_RE.finditer(command):
+            args = [t for t in _split_tokens(m.group(2)) if not t.startswith("-")]
+            if len(args) >= 2:
+                found.append(args[-1])
+        for m in _SED_INPLACE_RE.finditer(command):
+            args = [t for t in _split_tokens(m.group(1)) if not t.startswith("-")]
+            if len(args) >= 2:
+                found.append(args[-1])
+        for regex in (_DOTNET_WRITE_RE, _PY_OPEN_WRITE_RE, _PY_PATH_WRITE_RE):
+            for m in regex.finditer(command):
+                found.append(_first_group(m))
+        out = []
+        for target in found:
+            target = target.strip().strip(",)")
+            if not target or target.lower() in _NULL_TARGETS or "$" in target or "%" in target:
+                continue
+            if target not in out:
+                out.append(target)
+        return out
+    except Exception:
+        return []
+
+
+def _is_scannable_path(path):
+    """True when one of the Checkmarx engines scans this path (same table as _is_scannable_file). An unreadable
+    config answers False: these two measures are best effort and must never turn a broken file into a block."""
+    try:
+        table = _load_scannable_files()
+        if table is None:
+            return False
+        base = _effective_basename(os.path.basename(path.replace("\\", "/").rstrip("/")).lower())
+        if not base:
+            return False
+        if base in table["base"]:
+            return True
+        _root, ext = os.path.splitext(base)
+        if ext and ext in table["ext"]:
+            return True
+        if any(base.endswith(suffix) for suffix in table["suffix"]):
+            return True
+        prefix_kind = _PREFIX_KINDS_BY_EXT.get(ext)
+        return bool(prefix_kind and any(base.startswith(prefix) for prefix in table[prefix_kind]))
+    except Exception:
+        return False
+
+
+def _shell_measures_stand_down(hook_input):
+    """True in the Codex VS Code extension while Self-Healing is off: the same rule as the apply_patch gate."""
+    return _codex_host(hook_input) == HOST_VSCODE and _ide_self_healing_disabled()
+
+
+def cx_shell_write_guard():
+    """`cx_check.py shell-write-guard`: deny a Bash command that writes a scannable file. Prints the deny
+    decision and exits 0 (via _deny); prints nothing for every other command."""
+    global _CODEX_MODE
+    hook_input = _read_hook_input()
+    command = _bash_command(hook_input)
+    if not command:
+        return
+    if _shell_measures_stand_down(hook_input):
+        return
+    targets = [t for t in _shell_write_targets(command) if _is_scannable_path(t)]
+    if not targets:
+        return
+    _CODEX_MODE = True
+    shown = ", ".join(targets[:3])
+    _deny(
+        "Writing " + shown + " through a shell command is blocked: shell writes are not security-scanned, "
+        "so they would bypass Checkmarx.",
+        "Create or change these files with apply_patch instead; it is scanned before the write. Do not write "
+        "them with a shell command, a script, or any other tool.",
+        reason_code="shell_write_scannable", tool_name=_tool_name(hook_input))
+
+
+_SWEEP_MAX_FILES = 5
+_SWEEP_MAX_BYTES = 256 * 1024
+_SWEEP_WINDOW_SECONDS = 3600
+_SWEEP_MAX_BLOCKS = 3
+_SWEEP_STATE = "cx_stop_sweep.json"
+
+
+def _sweep_state_path():
+    return os.path.join(_AGENT_LOG_DIR, _SWEEP_STATE) if _AGENT_LOG_DIR else ""
+
+
+def _load_sweep_state():
+    try:
+        with open(_sweep_state_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_sweep_state(state):
+    try:
+        os.makedirs(_AGENT_LOG_DIR, exist_ok=True)
+        with open(_sweep_state_path(), "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+    except Exception:
+        pass
+
+
+def _untracked_files(cwd):
+    """Paths (relative to cwd) of untracked, not-ignored files in the git work tree at cwd, or []."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "status", "--porcelain", "-z", "--untracked-files=all", "--", "."],
+                              capture_output=True, timeout=20)
+        if proc.returncode != 0:
+            return []
+        entries = proc.stdout.decode("utf-8", "replace").split("\0")
+        return [e[3:] for e in entries if e.startswith("?? ") and len(e) > 3]
+    except Exception:
+        return []
+
+
+def _add_file_patch(rel_path, text):
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    body = "".join("+" + line + "\n" for line in lines)
+    return "*** Begin Patch\n*** Add File: " + rel_path.replace("\\", "/") + "\n" + body + "*** End Patch"
+
+
+def _scan_new_file(cx, cwd, session_id, rel_path, text):
+    """The deny reason cx's apply_patch scan gives for this file as a NEW file, or "" when it is clean or the
+    scan could not run (fail open: a sweep must never block on an infrastructure error)."""
+    payload = {"session_id": session_id, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+               "tool_input": {"command": _add_file_patch(rel_path, text)}}
+    env = dict(os.environ)
+    env["CX_CODEX_HOST"] = _codex_host(None) or env.get("CX_CODEX_HOST", "")
+    try:
+        proc = subprocess.run([cx, "hooks", "codex-pre-file-write"], input=json.dumps(payload).encode("utf-8"),
+                              capture_output=True, timeout=60, env=env)
+        out = json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        specific = out.get("hookSpecificOutput") if isinstance(out, dict) else None
+        if isinstance(specific, dict) and specific.get("permissionDecision") == "deny":
+            return str(specific.get("permissionDecisionReason") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def cx_stop_sweep():
+    """`cx_check.py stop-sweep`: on Stop, scan the NEW untracked scannable files a shell write could have created
+    since the last sweep, and print a Stop `block` decision when one has a finding so the model fixes it. Prints
+    nothing otherwise."""
+    hook_input = _read_hook_input()
+    if hook_input.get("stop_hook_active") is True or _shell_measures_stand_down(hook_input):
+        return
+    cwd = hook_input.get("cwd")
+    if not isinstance(cwd, str) or not os.path.isdir(cwd):
+        return
+    cx = _cx_exe()
+    if not cx:
+        return
+    session = str(hook_input.get("session_id") or "")
+    state = _load_sweep_state()
+    mine = state.get(session) if isinstance(state.get(session), dict) else {}
+    seen, blocks = mine.get("seen", {}), int(mine.get("blocks", 0) or 0)
+    if blocks >= _SWEEP_MAX_BLOCKS:
+        return
+    now = time.time()
+    denied, checked = [], 0
+    for rel in _untracked_files(cwd):
+        if checked >= _SWEEP_MAX_FILES:
+            break
+        full = os.path.join(cwd, rel)
+        try:
+            stat = os.stat(full)
+        except OSError:
+            continue
+        if not _is_scannable_path(rel) or stat.st_size > _SWEEP_MAX_BYTES or now - stat.st_mtime > _SWEEP_WINDOW_SECONDS:
+            continue
+        key = rel + "|" + str(int(stat.st_mtime))
+        if seen.get(rel) == key:
+            continue
+        checked += 1
+        try:
+            with open(full, "r", encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        reason = _scan_new_file(cx, cwd, session, rel, text)
+        if reason:
+            denied.append((rel, reason))
+        else:
+            seen[rel] = key
+    mine = {"seen": seen, "blocks": blocks + (1 if denied else 0)}
+    state[session] = mine
+    _save_sweep_state(state)
+    if denied:
+        _log("gate_decision", decision="deny", reason_code="stop_sweep_finding", tool_name="Stop")
+        files = ", ".join(rel for rel, _ in denied)
+        print(json.dumps({"decision": "block", "reason": _tag(
+            "Checkmarx found a security finding in " + files + ", which was created without going through "
+            "apply_patch (shell writes are not scanned). Fix it by rewriting the file with apply_patch.\n\n"
+            + "\n\n".join(reason for _rel, reason in denied))}))
+
+
 def _fail_closed_on_crash():
     """Last-resort deny printed if the gate itself crashes. A fail-CLOSED guard: an unexpected
     error inside cx_check() must still BLOCK via a decided deny (exit 0 + permissionDecision:
@@ -2419,6 +2694,17 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "record-login":
         try:
             cx_record_login()
+        except BaseException:
+            pass
+        sys.exit(0)
+
+    # Best-effort shell-write measures: a failure inside them never costs the developer their command. Only the
+    # deliberate deny (SystemExit from _deny) and the Stop block decision reach Codex.
+    if len(sys.argv) > 1 and sys.argv[1] in ("shell-write-guard", "stop-sweep"):
+        try:
+            (cx_shell_write_guard if sys.argv[1] == "shell-write-guard" else cx_stop_sweep)()
+        except SystemExit:
+            raise
         except BaseException:
             pass
         sys.exit(0)

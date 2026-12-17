@@ -1,6 +1,5 @@
 #!/bin/sh
-# cx_record_login.sh — the ONLY hook on the Bash matcher (shell commands are never blocked, matching
-# cx-devassist's Claude Code design), and it is an OBSERVER, not a gate. It notes the
+# cx_record_login.sh — the ONLY hook on the Bash matcher. Its main job is to OBSERVE: it notes the
 # --base-auth-uri / --tenant of a `cx auth login` so a later logged-out session can offer that
 # environment back instead of re-asking the developer from scratch.
 #
@@ -26,10 +25,12 @@
 #
 # WHY THIS CANNOT REINTRODUCE "EVERY COMMAND IS BLOCKED"
 #   Only a hook's exit 0 with a deny JSON (or the client's equivalent) blocks a tool call. This script
-#   emits NO JSON and exits 0 on EVERY path — including a missing Python, an unreadable state dir, and
+#   emits NO JSON (except the shell-write guard's deny below) and exits 0 on EVERY path — including a missing Python, an unreadable state dir, and
 #   any crash inside the recorder (cx_check.py's record-login mode swallows exceptions and forces
-#   exit 0). It is the ONLY hook on the Bash matcher — there is no scan gate to loosen or replace,
-#   matching the "shell commands are never blocked" design shared with cx-devassist (Claude Code).
+#   exit 0). The one exception to "observer only" is the shell-write guard: a command that writes a
+#   SCANNABLE file (apply_patch is gated, a shell write would bypass it) is denied with a message that
+#   points back to apply_patch. It is best-effort and fails open; in VS Code it stands down while
+#   Self-Healing is off.
 #
 # COST
 #   The pure-shell prefilter below means an ordinary command (`git status`, `npm test`) costs one `sh`
@@ -55,6 +56,47 @@ INPUT=$(cat) || exit 0
 # expansion (no fork); when there is no `"command":` key it leaves INPUT unchanged, which degrades to
 # the old payload-wide behaviour rather than skipping a real login.
 _cxrl_cmd=${INPUT#*'"command":'}
+
+# SHELL-WRITE GUARD (the only part of this script that can block). A model whose apply_patch was denied can
+# still write the same content with a shell command, which nothing scans. When the command LOOKS like it
+# writes a file, cx_check.py's `shell-write-guard` mode checks the write TARGET against the scannable-file
+# list and, for a scannable one, prints a deny decision that tells the model to use apply_patch. The glob is
+# a cheap over-approximation (no subprocess); Python decides. Every failure path prints nothing and falls
+# through to the login observer below, so this can never turn an ordinary command into a block. It stands
+# down in VS Code while Self-Healing is off, like the apply_patch gate.
+case "$_cxrl_cmd" in
+    *'>'* | *[Tt][Ee][Ee]* | *Content* | *[Oo][Uu][Tt]-[Ff]ile* | *New-Item* | *Copy-Item* | *Move-Item* | *Rename-Item* \
+        | *Export-Csv* | *WriteAll* | *AppendAll* | *write_* | *'open('* | *'sed '* | *' cp '* | *' mv '* \
+        | *[Cc][Oo][Pp][Yy]* | *[Mm][Oo][Vv][Ee]* | *install*)
+        case "$INPUT" in
+            *'"tool_name":"Bash"'* | *'"tool_name": "Bash"'*)
+                case "$0" in
+                    */*)  _cxrl_dir=${0%/*} ;;
+                    *\\*) _cxrl_dir=${0%\\*} ;;
+                    *)    _cxrl_dir=. ;;
+                esac
+                _cxrl_py_script="$_cxrl_dir/cx_check.py"
+                if command -v cygpath >/dev/null 2>&1; then
+                    _cxrl_py_script=$(cygpath -w "$_cxrl_py_script" 2>/dev/null) || _cxrl_py_script="$_cxrl_dir/cx_check.py"
+                fi
+                _cxrl_out=$(
+                    export PYTHONUTF8=1
+                    set -f
+                    for _cxrl_py in python3 python "py -3"; do
+                        # shellcheck disable=SC2086  # intentional split: "py -3" must expand to two words
+                        set -- $_cxrl_py
+                        command -v "$1" >/dev/null 2>&1 || continue
+                        printf '%s' "$INPUT" | $_cxrl_py "$_cxrl_py_script" shell-write-guard 2>/dev/null && break
+                    done
+                )
+                if [ -n "$_cxrl_out" ]; then
+                    printf '%s\n' "$_cxrl_out"
+                    exit 0
+                fi
+                ;;
+        esac
+        ;;
+esac
 
 # `cx` first because it is the most selective: _OBSERVABLE_LOGIN_RE requires an executable token ending
 # in cx/cx.exe, so a real login ALWAYS contains that substring — this cannot under-match. Bracket
