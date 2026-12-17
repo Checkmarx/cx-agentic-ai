@@ -1,7 +1,6 @@
 #!/bin/sh
-# cx_record_login.sh — the ONLY hook the plugin puts on shell execution, and it is an OBSERVER, not a
-# gate. It notes the --base-auth-uri / --tenant of a `cx auth login` so a later logged-out session can
-# offer that environment back instead of re-asking the developer from scratch.
+# cx_record_login.sh remembers the OAuth environment and can add available telemetry metadata
+# to a Copilot-managed login. It leaves the tool permission decision to Copilot.
 #
 # WHY A SHELL HOOK IS REQUIRED AT ALL
 #   ast-cli's `cx auth login` behaves two ways (auth_login.go:57-86). WITH connection flags
@@ -16,10 +15,8 @@
 #   cx_record_login docstring about reading them as an additional source.
 #
 # WHY THIS CANNOT REINTRODUCE "EVERY COMMAND IS BLOCKED"
-#   Copilot CLI denies via `permissionDecision:deny` JSON (exit 0). This script emits NO JSON and
-#   exits 0 on EVERY path — including a missing Python, an unreadable state dir, and any crash inside
-#   the recorder (cx_check.py's record-login mode swallows exceptions and forces exit 0). The
-#   readiness gate lives only on create/edit now, so a broken cx can no longer stop a shell command.
+#   The optional JSON contains modifiedArgs only. This script exits 0 even when Python or cx is
+#   unavailable. The readiness gate lives only on create/edit.
 #
 # COST
 #   The pure-shell prefilter below means an ordinary command (`git status`, `npm test`) costs one `sh`
@@ -31,7 +28,11 @@
 # Requires Git for Windows on Windows (same `sh` requirement as the other hooks; never bare `bash`,
 # which Windows resolves to the System32 WSL stub). POSIX sh — no bashisms.
 
-INPUT=$(cat) || exit 0
+case "${1-}" in
+    "") INPUT=$(cat) || exit 0 ;;
+    prepare-api-key-auth | confirm-api-key-auth) ;;
+    *) exit 2 ;;
+esac
 
 # PREFILTER (pure shell, NO subprocess) — deliberately the very first thing this script does, before
 # even resolving its own directory: every `$(...)` costs a fork, and on Git-Bash forks are tens of ms
@@ -44,6 +45,7 @@ INPUT=$(cat) || exit 0
 # `pytest tests/test_auth.py`, or `git commit -m "fix auth"`. `${INPUT#*'"command":'}` is a builtin
 # expansion (no fork); when there is no `"command":` key it leaves INPUT unchanged, which degrades to
 # the old payload-wide behaviour rather than skipping a real login.
+if [ "$#" -eq 0 ]; then
 _cxrl_cmd=${INPUT#*'"command":'}
 
 # `cx` first because it is the most selective: _OBSERVABLE_LOGIN_RE requires an executable token ending
@@ -79,6 +81,7 @@ case "$INPUT" in
     *'"tool_name":"PowerShell"'* | *'"tool_name": "PowerShell"'*) : ;;
     *) exit 0 ;;
 esac
+fi
 
 # Past the prefilter: this really might be a login, so the remaining setup cost is justified.
 # `${0%/*}` instead of `$(cd "$(dirname "$0")" && pwd)` — the latter is a subshell plus a `dirname`
@@ -106,11 +109,32 @@ export PYTHONUTF8=1
 # anywhere. It is last because it is Windows-only. Quoted "$_py" would break the two-word form, so the
 # loop deliberately relies on word splitting; `set -f` guards against a stray glob in the value.
 set -f
+if [ "$#" -gt 0 ]; then
+    _cxrl_mode=$1
+    _cxrl_client=${2-}
+    _cxrl_session=${3-}
+    for _py in python3 python "py -3"; do
+        # shellcheck disable=SC2086
+        _cxrl_output=$($_py "$PY_SCRIPT" "$_cxrl_mode" "$_cxrl_client" "$_cxrl_session" 2>/dev/null)
+        _cxrl_status=$?
+        if [ -n "$_cxrl_output" ]; then
+            printf '%s\n' "$_cxrl_output"
+            exit "$_cxrl_status"
+        fi
+    done
+    printf '%s\n' 'API-key authentication helper unavailable.'
+    exit 2
+fi
 for _py in python3 python "py -3"; do
     # shellcheck disable=SC2086  # intentional split: "py -3" must expand to two words
     set -- $_py
     command -v "$1" >/dev/null 2>&1 || continue
-    printf '%s' "$INPUT" | $_py "$PY_SCRIPT" record-login >/dev/null 2>&1 && break
+    if _cxrl_update=$(printf '%s' "$INPUT" | $_py "$PY_SCRIPT" record-login 2>/dev/null); then
+        if [ -n "$_cxrl_update" ]; then
+            printf '%s\n' "$_cxrl_update"
+        fi
+        break
+    fi
 done
 set +f
 
