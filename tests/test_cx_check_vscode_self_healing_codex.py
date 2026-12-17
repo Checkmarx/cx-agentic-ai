@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 
 
@@ -187,6 +188,14 @@ class HostDetection(_Home):
     def test_rollout_originator_terminal_and_intellij_are_not_vscode(self):
         self.assertEqual(cx_check._codex_host(self.patch(_TERMINAL), {}), "other")
         self.assertEqual(cx_check._codex_host(self.patch(_INTELLIJ), {}), "other")
+
+    def test_telemetry_client_follows_the_host(self):
+        # The analytics event must carry the same agent value (Codex-VSCode) as the scans cx hooks sends.
+        with unittest.mock.patch.dict(os.environ, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": _VSCODE}):
+            self.assertEqual(cx_check._telemetry_client({}), "codex-vscode")
+        with unittest.mock.patch.dict(os.environ, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": _TERMINAL}):
+            self.assertEqual(cx_check._telemetry_client({}), "codex")
+        self.assertEqual(cx_check._telemetry_client(self.patch(_INTELLIJ)), "codex")
 
     def test_rollout_source_is_not_a_signal(self):
         # The terminal and IntelliJ both report source=vscode; only the originator may decide.
