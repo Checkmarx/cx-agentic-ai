@@ -73,7 +73,7 @@ class CopiesTest(unittest.TestCase):
                 gate = _read(os.path.join(_hooks(name), "cx_check.py")).decode("utf-8")
                 for needle in ("import cx_telemetry", '"--agent", _telemetry_agent_label()',
                                '_telemetry("note_unauthenticated", _credential_mtime())',
-                               '_telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe()',
+                               '_telemetry("prepare_login_context", ',
                                '_telemetry("on_gate_pass"', "cred_mtime=_credential_mtime()",
                                '_telemetry("note_login_command"', "cx_telemetry.credential_mtime("):
                     self.assertIn(needle, gate)
@@ -140,7 +140,8 @@ class CopiesTest(unittest.TestCase):
 class HelpersTest(unittest.TestCase):
     def test_agent_labels_match_ast_cli(self):
         expected = {"claude": "Claude-CLI", "copilot-cli": "Copilot-CLI", "copilot-vscode": "Copilot-VSCode",
-                    "gemini-cli": "Gemini-CLI", "cursor": "Cursor-CLI", "codex": "Codex-CLI", "nope": ""}
+                    "gemini-cli": "Gemini-CLI", "cursor": "Cursor-CLI", "codex": "Codex-CLI",
+                    "claude-vscode": "Claude-VSCode", "codex-vscode": "Codex-VSCode", "nope": ""}
         for client, label in expected.items():
             self.assertEqual(cx_telemetry.agent_label(client), label)
 
@@ -728,6 +729,23 @@ class HookContextWorkerTest(_TempDirs):
         with open(context, "r", encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines(), [
                 "CX_AGENT_VERSION=2.1.4", "CX_PLUGIN_VERSION=1.0.4", "CX_PLUGIN_TYPE=CLI"])
+
+
+class SecretsSkillReportTest(unittest.TestCase):
+    """The secrets skill reports an on-demand fix like the ASCA, KICS and SCA skills do."""
+
+    def test_each_secrets_skill_reports_with_its_own_agent_label(self):
+        labels = {"cx-devassist": ("Claude", "claude"), "codex-devassist": ("Codex", "codex")}
+        for plugin, (provider, leaf) in labels.items():
+            path = os.path.join(_ROOT, "plugins", plugin, "skills", "cx-devassist-secrets", "SKILL.md")
+            if not os.path.isfile(path):
+                continue
+            with self.subTest(plugin=plugin):
+                text = _read(path).decode("utf-8")
+                self.assertIn("--engine Secrets --scan-type secrets --ai-provider %s --agent %s-CLI" % (provider, provider), text)
+                self.assertIn("--type hooks-remediate --sub-type fixWithAIAssist", text)
+                self.assertIn("agent-logs/%s/cx_telemetry_context" % leaf, text)
+                self.assertIn('Besides the documented report in "Report an on-demand fix"', text)
 
 
 if __name__ == "__main__":

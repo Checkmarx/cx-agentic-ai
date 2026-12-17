@@ -87,6 +87,13 @@ elif command -v cx >/dev/null 2>&1; then
     _CX_RESOLVED_TIER="path"
 fi
 
+# This script's own directory, used by every stage below (set -u: it must exist before first use).
+case "$0" in
+    */*)  _CXRUN_DIR=${0%/*} ;;
+    *\\*) _CXRUN_DIR=${0%\\*} ;;
+    *)    _CXRUN_DIR=. ;;
+esac
+
 # First-run seeding of ~/.checkmarx/cx-onboarding.properties. Every cx_run.sh call (including the MCP
 # bridge spawn at session start, which fires before any apply_patch hook) is a chance to create the
 # user copy after an install. The cheap file test keeps the Python spawn off the hot path once the file
@@ -102,6 +109,65 @@ if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
         $_cxrun_py "$_CXRUN_SEED_DIR/cx_check.py" seed-user-config >/dev/null 2>&1 </dev/null && break
     done
 fi
+
+# VS Code "Checkmarx Self-Healing" unticked -> in the Codex VS Code extension this plugin does NOTHING on a
+# file write or a Checkmarx MCP call: `hooks codex-pre-file-write` and `hooks codex-pre-tool-use` exit 0
+# without running cx (same rules as cx_check.py's _codex_host / _ide_self_healing_disabled). The Stop hook
+# and everything else run as before, and every other Codex host (terminal, IntelliJ, desktop app, an
+# unrecognised one) never reads the IDE file. The hook payload is read here ONCE (it carries
+# transcript_path, which names the host); later stages replay it instead of reading stdin again. The host is
+# also handed to cx in CX_CODEX_HOST so its own checks agree with this one; an unknown host clears it. A
+# missing helper (broken install) leaves Self-Healing ON, the earlier behaviour.
+_CXRUN_HAVE_INPUT=0
+_CXRUN_INPUT=""
+case "${1:-} ${2:-}" in
+    "hooks codex-pre-file-write" | "hooks codex-pre-tool-use")
+        _CXRUN_INPUT=$(cat)
+        _CXRUN_HAVE_INPUT=1
+        unset CX_CODEX_HOST
+        _CXRUN_HOSTDIR=$(cd "$(dirname "$0")" && pwd)
+        if [ -n "$_CXRUN_HOSTDIR" ] && [ -f "$_CXRUN_HOSTDIR/_cx_ide_host.sh" ]; then
+            # shellcheck source=_cx_ide_host.sh
+            . "$_CXRUN_HOSTDIR/_cx_ide_host.sh"
+            _CXRUN_HOST=$(cx_codex_host "$_CXRUN_INPUT")
+            if [ -n "$_CXRUN_HOST" ]; then
+                CX_CODEX_HOST=$_CXRUN_HOST
+                export CX_CODEX_HOST
+            fi
+            if [ "$_CXRUN_HOST" = vscode ] && cx_ide_self_healing_off; then
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
+# STOP SWEEP: shell writes are not scanned, so when the turn ends scan the NEW untracked scannable files a shell
+# write could have created (cx_check.py `stop-sweep`, same scan as apply_patch) and, on a finding, answer the Stop
+# hook with a `block` decision so the model fixes the file with apply_patch. Best effort and fail open: any problem
+# prints nothing and the normal `cx hooks codex-stop` runs. Like the apply_patch gate it stands down in VS Code
+# while Self-Healing is off. The payload is read once here and replayed to cx below.
+case "${1:-} ${2:-}" in
+    "hooks codex-stop")
+        _CXRUN_INPUT=$(cat)
+        _CXRUN_HAVE_INPUT=1
+        _CXRUN_SWEEP_PY="$_CXRUN_DIR/cx_check.py"
+        if command -v cygpath >/dev/null 2>&1; then
+            _CXRUN_SWEEP_PY=$(cygpath -w "$_CXRUN_SWEEP_PY" 2>/dev/null) || _CXRUN_SWEEP_PY="$_CXRUN_DIR/cx_check.py"
+        fi
+        _CXRUN_SWEEP=$(
+            export PYTHONUTF8=1
+            for _cxrun_py in python3 python "py -3"; do
+                command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+                # shellcheck disable=SC2086
+                printf '%s' "$_CXRUN_INPUT" | $_cxrun_py "$_CXRUN_SWEEP_PY" stop-sweep 2>/dev/null && break
+            done
+        )
+        if [ -n "$_CXRUN_SWEEP" ]; then
+            printf '%s\n' "$_CXRUN_SWEEP"
+            exit 0
+        fi
+        ;;
+esac
 
 # Whether this invocation IS the blocking scan decision (pre-tool-use / pre-file-write) — the same
 # substring match used below in the cx-unresolved branch, kept in lockstep with it. Advisory
@@ -158,7 +224,7 @@ if [ -n "$CX_RESOLVED" ]; then
         # nothing downstream could ever see or log the actual vulnerability/policy block (AST-162014).
         # stderr still streams straight through (command substitution only captures stdout); stdin is
         # read once here and replayed to cx unchanged.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_OUTPUT=$(printf '%s' "$_CXRUN_INPUT" | "$CX_RESOLVED" "$@")
         _CXRUN_STATUS=$?
 
@@ -291,6 +357,11 @@ if [ -n "$CX_RESOLVED" ]; then
         fi
         # ok / dev / guard-unavailable — fall through to the plain exec below.
     fi
+    if [ "$_CXRUN_HAVE_INPUT" = 1 ]; then
+        # stdin was already read above (host check / stop sweep): replay it.
+        printf '%s' "$_CXRUN_INPUT" | "$CX_RESOLVED" "$@"
+        exit $?
+    fi
     exec "$CX_RESOLVED" "$@"
 fi
 
@@ -304,7 +375,7 @@ case "${1:-} ${2:-}" in
         # never run through the Bash tool (the deadlock). Read stdin ONLY now — safe because cx was
         # never exec'd (resolution failed above), so nothing downstream consumes it. The shared matcher
         # (mirroring cx_check.sh / cx_check.py) keeps the two shell stages from drifting.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_DIR=$(cd "$(dirname "$0")" && pwd)
         if [ -n "$_CXRUN_DIR" ] && [ -f "$_CXRUN_DIR/_cx_bootstrap_match.sh" ]; then
             . "$_CXRUN_DIR/_cx_bootstrap_match.sh"

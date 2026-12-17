@@ -7,8 +7,9 @@ allowed to proceed. Remediation occurs automatically upon risk detection, with n
 to initiate it. The plugin is installed from a repo-scoped marketplace shipped in this repository. The
 Checkmarx CLI is installed automatically as part of the process — the only requirement is
 authenticating with Checkmarx One. Once in place, the plugin runs automatically on every file write and
-Checkmarx MCP tool call Codex CLI performs. Shell commands are **not** gated — see
-[Realtime Scanners](#realtime-scanners) below.
+Checkmarx MCP tool call Codex performs. Shell commands are not scanned, but a shell command that
+writes a scannable file is denied (use `apply_patch`), and files created that way are scanned when the
+turn ends — best-effort, see [Realtime Scanners](#realtime-scanners) below.
 
 > **Minimum `cx` CLI version: 2.3.75.** This plugin's native scanner calls `cx hooks
 > codex-pre-tool-use` / `codex-pre-file-write` / `codex-stop`, which ship starting with the `2.3.67`
@@ -97,8 +98,10 @@ terminal.
 After step 3 (installing the plugin):
 
 1. Restart the Codex CLI session so it re-reads `config.toml` and loads the plugin's hooks and
-   skills. Trust the hooks when prompted — plugin-bundled hooks are non-managed and Codex skips them
-   until reviewed.
+   skills. Then trust the hooks: in Codex (VS Code) go to **Codex Settings -> Hooks**, or run `/hooks` in
+   the Codex CLI, and trust the Checkmarx Dev Assist hooks. Plugin-bundled hooks are non-managed and
+   Codex skips them silently until they are reviewed, so until you trust them nothing is scanned. Trust
+   them again after a plugin update that changes a hook or script.
 
 2. Confirm the plugin itself is installed: run `/plugins` in the Codex CLI TUI and select
    **Checkmarx DevAssist for Codex** — it should show as **Installed** under

@@ -1631,9 +1631,106 @@ def _is_readonly_command(hook_input, tool):
     return bool(parts) and parts[0] in _READONLY_COMMANDS
 
 
+# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
+# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Claude Code
+# in VS Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code
+# choice reaches them. Read only when the host is VS Code (_in_vscode) — the terminal `claude` CLI never
+# reads it, so the CLI stays exactly as it was. In VS Code Self-Healing is OFF BY DEFAULT: an absent,
+# unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that sets
+# cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+_IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
+_IDE_CONFIG_MAX_BYTES = 8192
+_IDE_SCHEMA_VERSION = "1"
+_FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
+
+# The terminal CLI and the VS Code extension run this plugin from the same ~/.claude/plugins folder, so
+# CLAUDE_PLUGIN_ROOT cannot tell them apart; Claude Code's own environment can. Kept in step with
+# hooks/_cx_ide_host.sh and ast-cli's hostenv.ClaudeHost.
+#
+# CLAUDE_CODE_EXECPATH is NOT used to tell VS Code forks (Cursor, Windsurf, ...) apart from real VS Code:
+# a hook process (PreToolUse, PostToolUse, ...) never receives that variable at all — only the top-level
+# `claude` process does — so requiring it made _in_vscode() always return False from a hook, regardless of
+# which editor the extension actually runs in. The fork side effect this accepts: a user who disables
+# Self-Healing in real VS Code only (never ticking it in a fork) stays off by default in the fork too,
+# since the fork never writes ~/.checkmarx/cx-onboarding-ide.properties itself.
+_CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
+
+
+def _telemetry_client():
+    """The cx_telemetry client key: "claude-vscode" inside the Claude Code VS Code extension (so the
+    analytics event carries the same agent value as the scan events cx hooks sends), else "claude"."""
+    try:
+        return "claude-vscode" if _in_vscode() else _TELEMETRY_CLIENT
+    except Exception:
+        return _TELEMETRY_CLIENT
+
+
+def _in_vscode(environ=None):
+    """True when this hook runs inside the Claude Code VS Code extension: CLAUDE_CODE_ENTRYPOINT is
+    "claude-vscode". Never TERM_PROGRAM / VSCODE_* — the integrated terminal sets those. NEVER raises."""
+    try:
+        environ = os.environ if environ is None else environ
+        return (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower() == _CLAUDE_VSCODE_ENTRYPOINT
+    except Exception:
+        return False
+
+
+def _ide_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
+
+
+def _load_ide_config(path=None):
+    """{key: value} from the IDE state file (last occurrence wins, `#` lines skipped, BOM stripped),
+    or None when it is not VALID: missing, unreadable, undecodable, over 8 KB, or carrying a
+    cx_schema_version other than 1. `path` is a test hook. NEVER raises."""
+    try:
+        path = path or _ide_config_path()
+        # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
+        if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
+            return None
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        if raw is None:
+            return None
+        values = {}
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _sep, value = line.partition("=")
+            values[key.strip()] = value.strip()
+        if values.get("cx_schema_version", _IDE_SCHEMA_VERSION) != _IDE_SCHEMA_VERSION:
+            return None
+        return values
+    except Exception:
+        return None
+
+
+def _ide_self_healing_disabled():
+    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
+    ide = _load_ide_config()
+    if ide is None or "cx_self_healing_enabled" not in ide:
+        return True
+    return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
+
+
+def _is_self_healing_gated_tool(tool):
+    """File-write tools and Checkmarx MCP tools (mcp__*): everything this gate guards, which all stand
+    down together when VS Code Self-Healing is off. NEVER raises."""
+    return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.startswith("mcp__"))
+
+
 def cx_check():
     hook_input = _read_hook_input()
     tool = hook_input.get("tool_name")
+
+    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Claude Code VS Code extension this plugin does
+    #    NOTHING — allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers the
+    #    file-write tools AND the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off
+    #    is never asked to sign in. The login observer is not part of Self-Healing and runs as before. The
+    #    terminal `claude` CLI never reads the file. A missing or invalid file means OFF (see above).
+    if _is_self_healing_gated_tool(tool) and _in_vscode() and _ide_self_healing_disabled():
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+        return
 
     # 1. UNREACHABLE: hooks.json no longer routes Bash to this launcher, and _is_bootstrap_command
     #    matches only a Bash payload. Kept — not deleted — so that re-wiring shell onto this gate
@@ -1806,7 +1903,7 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
-        _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
+        _telemetry("prepare_login_context", _telemetry_client(), _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -1946,7 +2043,7 @@ def cx_check():
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
     # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
     # and cheap — one small read and one stat on the steady-state path.
-    _telemetry("on_gate_pass", _TELEMETRY_CLIENT, _cx_exe(),
+    _telemetry("on_gate_pass", _telemetry_client(), _cx_exe(),
                cred_mtime=_credential_mtime())
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 

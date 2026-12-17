@@ -39,6 +39,10 @@ code → `cx-devassist-asca`; secrets → `cx-devassist-secrets`. If it is uncle
 
 Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_sca_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the SCA scanner off: **do not run the scan or remediate**; reply with one line saying SCA scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `high`), report and remediate only findings at or above that severity. Malicious packages are never filtered out, whatever the threshold. This switch never blocks a hook.
 
+## VS Code Self-Healing (check first)
+
+Only when you are running in **VS Code** (the Claude Code VS Code extension: the environment variable `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode` — not the terminal `claude` CLI, including `claude` started in VS Code's integrated terminal; check with your shell tool, e.g. `echo "$CLAUDE_CODE_ENTRYPOINT"`. A VS Code fork such as Cursor or Windsurf reports the same value and is treated the same way here): read `~/.checkmarx/cx-onboarding-ide.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding-ide.properties`), which the Checkmarx VS Code extension writes. If it contains `cx_self_healing_enabled=false` (also `0`/`no`/`off`/`disabled`) and its `cx_schema_version` is absent or `1`, the user has turned Checkmarx Self-Healing off in VS Code settings: **do not run the scan or remediate**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code settings, then stop. Self-Healing is off by default: a missing file, a missing key or another `cx_schema_version` also means it is off — stop the same way. Only a file that sets `cx_self_healing_enabled` to `true` means enabled — continue. In the terminal `claude` CLI skip this step: it never reads that file.
+
 ## Prerequisites
 
 - Checkmarx `cx` CLI installed. On a first-install session `cx` is in the **canonical store** but not
