@@ -1656,6 +1656,15 @@ _FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
 _CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
 
 
+def _telemetry_client():
+    """The cx_telemetry client key: "claude-vscode" inside the Claude Code VS Code extension (so the
+    analytics event carries the same agent value as the scan events cx hooks sends), else "claude"."""
+    try:
+        return "claude-vscode" if _in_vscode() else _TELEMETRY_CLIENT
+    except Exception:
+        return _TELEMETRY_CLIENT
+
+
 def _in_vscode(environ=None):
     """True when this hook runs inside the Claude Code VS Code extension: CLAUDE_CODE_ENTRYPOINT is
     "claude-vscode". Never TERM_PROGRAM / VSCODE_* — the integrated terminal sets those. NEVER raises."""
@@ -1894,7 +1903,7 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
-        _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
+        _telemetry("prepare_login_context", _telemetry_client(), _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -2034,7 +2043,7 @@ def cx_check():
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
     # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
     # and cheap — one small read and one stat on the steady-state path.
-    _telemetry("on_gate_pass", _TELEMETRY_CLIENT, _cx_exe(),
+    _telemetry("on_gate_pass", _telemetry_client(), _cx_exe(),
                cred_mtime=_credential_mtime())
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 

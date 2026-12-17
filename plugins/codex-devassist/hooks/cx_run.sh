@@ -155,6 +155,11 @@ esac
 # keys are exported. A missing or unreadable file exports nothing; telemetry just lacks those fields.
 # A scan can run before the readiness gate's detached worker writes the file, so the first scan hook
 # writes it itself, with a bounded local version probe.
+case "$0" in
+    */*)  _CXRUN_DIR=${0%/*} ;;
+    *\\*) _CXRUN_DIR=${0%\\*} ;;
+    *)    _CXRUN_DIR=. ;;
+esac
 _CXRUN_HOME="${HOME:-}"
 if [ "$_CX_WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
     _CXRUN_HOME="$USERPROFILE"

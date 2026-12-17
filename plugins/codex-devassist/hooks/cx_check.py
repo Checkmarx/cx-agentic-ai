@@ -1890,6 +1890,15 @@ def _rollout_originator(transcript_path):
         return ""
 
 
+def _telemetry_client(hook_input=None):
+    """The cx_telemetry client key: "codex-vscode" inside the Codex VS Code extension (so the analytics
+    event carries the same agent value as the scan events cx hooks sends), else "codex". NEVER raises."""
+    try:
+        return "codex-vscode" if _codex_host(hook_input) == HOST_VSCODE else _TELEMETRY_CLIENT
+    except Exception:
+        return _TELEMETRY_CLIENT
+
+
 def _codex_host(hook_input=None, environ=None):
     """HOST_VSCODE, HOST_OTHER (a recognised non-VS Code host) or "" (unknown). NEVER raises."""
     try:
@@ -2151,7 +2160,7 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
-        _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
+        _telemetry("prepare_login_context", _telemetry_client(hook_input), _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -2287,7 +2296,7 @@ def cx_check():
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
     # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
     # and cheap — one small read and one stat on the steady-state path.
-    _telemetry("on_gate_pass", _TELEMETRY_CLIENT, _cx_exe(),
+    _telemetry("on_gate_pass", _telemetry_client(hook_input), _cx_exe(),
                cred_mtime=_credential_mtime())
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 

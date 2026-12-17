@@ -94,14 +94,17 @@ _MAX_FAILED_LOGINS = 3
 
 # Client key -> (telemetry agent label, command printing the agent's version or None). The labels match
 # what ast-cli's hostenv.TelemetryAgent sends for the scan/remediation events ("<Agent>-CLI", and
-# "Copilot-VSCode" for Copilot inside VS Code), so all of a developer's events share one agent value.
+# "Copilot-VSCode" / "Claude-VSCode" / "Codex-VSCode" inside VS Code), so all of a developer's events
+# share one agent value.
 _CLIENTS = {
     "claude": ("Claude-CLI", ("claude", "--version")),
+    "claude-vscode": ("Claude-VSCode", ("claude", "--version")),
     "copilot-cli": ("Copilot-CLI", ("copilot", "--version")),
     "copilot-vscode": ("Copilot-VSCode", None),
     "gemini-cli": ("Gemini-CLI", ("gemini", "--version")),
     "cursor": ("Cursor-CLI", None),  # the version comes from the hook payload's cursor_version
     "codex": ("Codex-CLI", ("codex", "--version")),
+    "codex-vscode": ("Codex-VSCode", ("codex", "--version")),
 }
 
 # The plugin manifest, relative to this hooks/ directory. Each plugin ships exactly one of these.

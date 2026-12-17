@@ -73,7 +73,7 @@ class CopiesTest(unittest.TestCase):
                 gate = _read(os.path.join(_hooks(name), "cx_check.py")).decode("utf-8")
                 for needle in ("import cx_telemetry", '"--agent", _telemetry_agent_label()',
                                '_telemetry("note_unauthenticated", _credential_mtime())',
-                               '_telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe()',
+                               '_telemetry("prepare_login_context", ',
                                '_telemetry("on_gate_pass"', "cred_mtime=_credential_mtime()",
                                '_telemetry("note_login_command"', "cx_telemetry.credential_mtime("):
                     self.assertIn(needle, gate)
@@ -140,7 +140,8 @@ class CopiesTest(unittest.TestCase):
 class HelpersTest(unittest.TestCase):
     def test_agent_labels_match_ast_cli(self):
         expected = {"claude": "Claude-CLI", "copilot-cli": "Copilot-CLI", "copilot-vscode": "Copilot-VSCode",
-                    "gemini-cli": "Gemini-CLI", "cursor": "Cursor-CLI", "codex": "Codex-CLI", "nope": ""}
+                    "gemini-cli": "Gemini-CLI", "cursor": "Cursor-CLI", "codex": "Codex-CLI",
+                    "claude-vscode": "Claude-VSCode", "codex-vscode": "Codex-VSCode", "nope": ""}
         for client, label in expected.items():
             self.assertEqual(cx_telemetry.agent_label(client), label)
 
