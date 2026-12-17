@@ -30,6 +30,9 @@ This plugin currently runs the following scanners on `apply_patch`, Codex's file
 - **OSS** (SCA) — dependency manifests
 - **KICS** (IaC) — infrastructure-as-code files
 
+Secret detection is available on demand through the `$cx-devassist-secrets` skill; whether the write
+hook also scans for secrets depends on the `cx` build.
+
 They run through the native `cx hooks codex-*` subcommands, gated by a readiness check that proves cx
 is present, current, capable, and authenticated before any content is scanned. **Shell commands
 (`Bash`) are not gated** — see [How it works](#how-it-works) below.
@@ -141,6 +144,65 @@ configured, sensible defaults are applied.
 | `CX_REQUIRE_CHECKSUM=1` | Make `cx-bootstrap.sh` refuse to install an asset it can't checksum-verify. |
 | `CX_ALLOW_UNSCANNED=1` | Enables an audited emergency bypass that runs the action without scanning and records the action in the audit log. |
 
+### Scanner switches and severity threshold
+
+On first run the plugin copies its bundled `config/cx-onboarding.properties` to
+`~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`).
+Edit that **user copy**: it is never overwritten, and a plugin update only appends settings it newly
+introduced. The file is shared with the other Checkmarx plugins on the machine. A valid `cx_base_auth_uri`
+/ `cx_tenant` in the user copy wins over the bundled value, per key.
+
+```properties
+cx_asca_scanner_enabled=true
+cx_sca_scanner_enabled=true
+cx_kics_scanner_enabled=true
+cx_secret_scanner_enabled=true
+cx_severity_threshold=high
+```
+
+**Scanner switches.** Every scanner is on by default; only `false`/`0`/`no`/`off`/`disabled` turns one off
+(a typo can never disable scanning). A disabled scanner's `cx-devassist-*` skill is skipped. The plugin
+gate never reads a switch and a switch never makes a hook deny. Whether the native `cx hooks codex-*`
+scan also skips a disabled engine depends on the `cx` build.
+
+**Severity threshold.** By default the gate blocks, and the skills report and fix, only **Critical** and
+**High** findings.
+
+| Value | Blocks |
+|---|---|
+| *(not set)*, blank, invalid, `high` | Critical, High |
+| `critical` | Critical |
+| `medium` | Critical, High, Medium |
+| `low` | Critical, High, Medium, Low |
+
+Malicious packages are always blocked. Needs a `cx` build with Codex severity-threshold support; an
+older `cx` blocks at every severity (the skills still apply the threshold).
+
+### Checkmarx Self-Healing in JetBrains IDEs
+
+When Codex runs inside a JetBrains IDE, this plugin follows the **Checkmarx Self-Healing** setting of the
+Checkmarx plugin for JetBrains, which writes `~/.checkmarx/cx-onboarding-jetbrains.properties`
+(`%USERPROFILE%\.checkmarx\` on Windows). Where Self-Healing is off the plugin does nothing on a file write
+(`apply_patch`) or a Checkmarx MCP call: the hooks allow at once and `cx` is not run. The login recorder and
+the Stop hook are not part of Self-Healing and run as before.
+
+| Where Codex runs | How the hook recognises it | File missing, invalid or no key |
+|---|---|---|
+| JetBrains AI chat (Air) | `IJ_MCP_LAUNCH_ORIGIN=air-chat`, or rollout originator `air-plugin:idea` / `IntelliJ Air` / `JetBrains.<product>` | **off** |
+| JetBrains terminal | originator `codex-tui`, `TERMINAL_EMULATOR` containing `jetbrains` (JetBrains-JediTerm), `TERM_PROGRAM` not `vscode` | **off** |
+| Any other terminal (the standalone `codex` CLI) | neither marker | not affected, never reads the file |
+
+A valid file (readable, at most 8 KB, `cx_schema_version` absent or `1`) decides: `cx_self_healing_enabled`
+set to `false`, `0`, `no`, `off` or `disabled` is off, any other value is on. The originator is read from the
+first line of the rollout that the hook payload's `transcript_path` names, or from
+`CODEX_INTERNAL_ORIGINATOR_OVERRIDE`. Both are undocumented Codex internals; anything unrecognised is treated
+as "not JetBrains", so the plugin keeps scanning as before.
+
+The environment a hook sees is that of the Codex process that runs it. A Codex daemon
+(`codex app-server --managed-daemon`) started in one place can serve `codex` clients started elsewhere, so a
+standalone terminal can look like the JetBrains terminal while such a daemon is running. Stop Codex
+(including the daemon) before relying on the host rule.
+
 ## Triggering Scans
 
 Checkmarx Realtime scanners run automatically on every `apply_patch` call and Checkmarx MCP tool call
@@ -151,7 +213,8 @@ OSS-Realtime scanner runs. When you ask to scan an IaC file (Dockerfile, `.tf`, 
 KICS scanner runs.
 
 You can run the ASCA, OSS, and KICS scanners explicitly by calling the dedicated skills
-`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (Codex CLI invokes
+`$cx-devassist-asca`, `$cx-devassist-sca`, and `$cx-devassist-kics` respectively (and secrets with
+`$cx-devassist-secrets`) (Codex CLI invokes
 skills with a **`$name`** prefix, not a `/slash-command` or `namespace:skill-name`).
 
 **Skill discovery caveat:** Codex CLI's confirmed skill-discovery paths are `.agents/skills` (repo,
@@ -321,7 +384,8 @@ plugins/codex-devassist/
     ├── cx-cli-setup/            # guided cx install + authentication (router + references/)
     ├── cx-devassist-asca/       # on-demand SAST (ASCA) scan + remediation for source files
     ├── cx-devassist-sca/        # on-demand SCA (OSS) scan + remediation for dependency manifests
-    └── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    ├── cx-devassist-kics/       # on-demand IaC (KICS) scan + remediation for Dockerfile/Terraform/K8s YAML
+    └── cx-devassist-secrets/    # on-demand hardcoded-secret scan + remediation
 ```
 
 > Tests live at the **repo root** (`tests/`), outside the shipped plugin, so they aren't distributed.
