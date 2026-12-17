@@ -1,8 +1,7 @@
 """Self-Healing in the Claude Code plugin (cx-devassist) for JetBrains and VS Code hosts.
 
-Defaults by host when the IDE state file is missing, invalid or has no key:
-  * JetBrains AI chat: OFF (the plugin's file-write scan stands down).
-  * JetBrains terminal and VS Code: ON (the existing scanning is kept).
+Self-Healing is OFF BY DEFAULT in every IDE (VS Code, JetBrains AI chat and JetBrains terminal): when the IDE
+state file is missing, invalid or has no key the plugin's file-write scan stands down.
 A valid file that sets cx_self_healing_enabled decides for every host: false/0/no/off/disabled is OFF, any
 other value is ON. Only the file-write hooks are affected. The Checkmarx MCP gate, the Stop hook and the
 standalone `claude` CLI are not.
@@ -183,19 +182,19 @@ class JetBrainsChatDefaultsOff(PythonGate):
                 self.assert_reaches_gate("Write", CHAT)
 
 
-class JetBrainsTerminalDefaultsOn(PythonGate):
-    """The key requirement: a `claude` in a JetBrains terminal with no Checkmarx file keeps scanning."""
+class JetBrainsTerminalDefaultsOff(PythonGate):
+    """A `claude` in a JetBrains terminal is OFF by default, like the chat: no valid file turning it on."""
 
-    def test_missing_file_keeps_scanning(self):
+    def test_missing_file_stands_down(self):
         for tool in FILE_TOOLS:
             with self.subTest(tool=tool):
-                self.assert_reaches_gate(tool, TERMINAL)
+                self.assert_stands_down(tool, TERMINAL)
 
-    def test_invalid_schema_and_missing_key_keep_scanning(self):
+    def test_invalid_schema_and_missing_key_stand_down(self):
         for body in (INVALID_SCHEMA_OFF, NO_KEY):
             with self.subTest(body=body):
                 self.write_file(JETBRAINS_FILE, body)
-                self.assert_reaches_gate("Write", TERMINAL)
+                self.assert_stands_down("Write", TERMINAL)
 
     def test_on_reaches_gate(self):
         self.write_file(JETBRAINS_FILE, ON)
@@ -226,9 +225,13 @@ class VSCodeAndOtherHosts(PythonGate):
         self.assert_stands_down("Write", VSCODE)  # VS Code's default is OFF; the JetBrains file is not read
 
     def test_vscode_file_does_not_switch_jetbrains_on_or_off(self):
+        self.write_file(VSCODE_FILE, ON)
+        self.assert_stands_down("Write", TERMINAL)  # a VS Code ON file never switches the JetBrains terminal on
+        self.assert_stands_down("Write", CHAT)  # ... nor the chat
+        self.write_file(JETBRAINS_FILE, ON)
         self.write_file(VSCODE_FILE, OFF)
-        self.assert_reaches_gate("Write", TERMINAL)  # the terminal's default is ON
-        self.assert_stands_down("Write", CHAT)  # the chat's default is OFF, whatever the VS Code file says
+        self.assert_reaches_gate("Write", TERMINAL)  # a VS Code OFF file never switches JetBrains off
+        self.assert_reaches_gate("Write", CHAT)
 
     def test_standalone_cli_is_always_gated(self):
         for files in ({}, {JETBRAINS_FILE: OFF}, {JETBRAINS_FILE: ON}, {VSCODE_FILE: OFF}):
@@ -253,11 +256,12 @@ class McpAndStopAreNotSelfHealing(PythonGate):
         self.assert_stands_down(MCP_TOOL, TERMINAL)
         self.write_file(JETBRAINS_FILE, OFF)
 
-    def test_mcp_tool_gates_when_self_healing_is_on_or_the_terminal_default(self):
+    def test_mcp_tool_gates_when_self_healing_is_on(self):
         self.write_file(JETBRAINS_FILE, ON)
         self.assert_reaches_gate(MCP_TOOL, CHAT)
+        self.assert_reaches_gate(MCP_TOOL, TERMINAL)
         self.remove_ide_files()
-        self.assert_reaches_gate(MCP_TOOL, TERMINAL)  # terminal default ON
+        self.assert_stands_down(MCP_TOOL, TERMINAL)  # no file: OFF by default
         self.assert_reaches_gate(MCP_TOOL, STANDALONE_CLI)
 
     def test_stop_hook_is_not_a_file_write_tool(self):
@@ -335,7 +339,7 @@ class HostDetection(unittest.TestCase):
 @unittest.skipIf(_SH is None, "no POSIX sh on this host")
 class ShellHostParity(_Home):
     def shell_host(self, env):
-        script = (f'. "{IDE_HOST_SH}"; if cx_ide_host_file; then echo "$_cxide_name $_cxide_default"; '
+        script = (f'. "{IDE_HOST_SH}"; if cx_ide_host_file; then echo "$_cxide_name"; '
                   f'else echo nohost; fi')
         full = self.child_env(env)
         out = subprocess.run([_SH, "-c", script], env=full, capture_output=True, text=True, timeout=30)
@@ -351,9 +355,9 @@ class ShellHostParity(_Home):
                  {"TERMINAL_EMULATOR": "xterm", "CLAUDE_CODE_ENTRYPOINT": "cli"},
                  {})
         expected_names = {
-            cx_check._HOST_VSCODE: "cx-onboarding-ide.properties off",
-            cx_check._HOST_JETBRAINS_CHAT: "cx-onboarding-jetbrains.properties off",
-            cx_check._HOST_JETBRAINS_TERMINAL: "cx-onboarding-jetbrains.properties on",
+            cx_check._HOST_VSCODE: "cx-onboarding-ide.properties",
+            cx_check._HOST_JETBRAINS_CHAT: "cx-onboarding-jetbrains.properties",
+            cx_check._HOST_JETBRAINS_TERMINAL: "cx-onboarding-jetbrains.properties",
         }
         for env in cases:
             with self.subTest(env=env):
@@ -397,7 +401,7 @@ class HostParity(_Home):
 
     def shell_state(self, env):
         script = (f'. "{IDE_HOST_SH}"; if cx_ide_host_file; then '
-                  f'if cx_ide_self_healing_off "$_cxide_name" "$_cxide_default"; then echo off; else echo on; fi; '
+                  f'if cx_ide_self_healing_off "$_cxide_name"; then echo off; else echo on; fi; '
                   f'else echo nohost; fi')
         out = subprocess.run([_SH, "-c", script], env=self.child_env(env), capture_output=True, timeout=30)
         return out.stdout.decode("utf-8", "replace").strip()
@@ -451,9 +455,8 @@ class ShellStage(_Home):
         _rc, _out, calls = self.run_stage(CHAT)
         self.assertIn("hooks claude-pre-file-write", calls)
 
-    def test_terminal_missing_file_runs_the_file_write_gate(self):
-        _rc, _out, calls = self.run_stage(TERMINAL)
-        self.assertIn("hooks claude-pre-file-write", calls)
+    def test_terminal_missing_file_runs_nothing(self):
+        self.assertEqual(self.run_stage(TERMINAL), (0, "", []))
 
     def test_terminal_off_runs_nothing(self):
         self.write_file(JETBRAINS_FILE, OFF)
@@ -518,7 +521,11 @@ class NoPythonStage(_Home):
     def test_chat_missing_file_stands_down_without_python(self):
         self.assertEqual(self.run_check(CHAT), (0, ""))
 
-    def test_terminal_missing_file_still_fails_closed_without_python(self):
+    def test_terminal_missing_file_stands_down_without_python(self):
+        self.assertEqual(self.run_check(TERMINAL), (0, ""))
+
+    def test_terminal_on_still_fails_closed_without_python(self):
+        self.write_file(JETBRAINS_FILE, ON)
         code, out = self.run_check(TERMINAL)
         self.assertEqual(code, 2)
         self.assertIn("BLOCKED", out)

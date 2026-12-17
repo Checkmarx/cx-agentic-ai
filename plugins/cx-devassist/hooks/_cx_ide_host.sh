@@ -14,9 +14,8 @@
 # CLAUDE_CODE_EXECPATH is not used: a hook process never receives it. Values are trimmed of surrounding
 # whitespace only, then compared case-insensitively — the same as cx_check.py.
 #
-# DEFAULTS when the IDE file is missing, invalid or has no key (see cx_ide_host_file):
-#   * VS Code and JetBrains AI chat: OFF (Self-Healing is off until the IDE's file turns it on).
-#   * JetBrains terminal: ON (the CLI keeps scanning until the JetBrains plugin's file says otherwise).
+# Self-Healing is OFF BY DEFAULT in every IDE: when the IDE file is missing, invalid or has no key it is off,
+# and only a valid file that turns it on keeps the scans running.
 
 # Trimmed, lower-cased copy of $1 (surrounding spaces/tabs only). Prints the result.
 _cxide_norm() {
@@ -48,45 +47,37 @@ cx_in_jetbrains_terminal() {
     [ "$(_cxide_norm "${TERM_PROGRAM:-}")" != vscode ]
 }
 
-# Sets _cxide_name (the IDE file NAME inside ~/.checkmarx) and _cxide_default (on|off: the state used when the
-# file is missing, invalid or has no key) and returns 0. Returns 1 when the hook is in no supported IDE (the
-# standalone CLI, other hosts): then no file applies and nothing stands down.
+# Sets _cxide_name (the IDE file NAME inside ~/.checkmarx) and returns 0. Returns 1 when the hook is in no
+# supported IDE (the standalone CLI, other hosts): then no file applies and nothing stands down.
 cx_ide_host_file() {
     if cx_in_vscode; then
         _cxide_name=cx-onboarding-ide.properties
-        _cxide_default=off
         return 0
     fi
-    if cx_in_jetbrains_chat; then
+    if cx_in_jetbrains_chat || cx_in_jetbrains_terminal; then
         _cxide_name=cx-onboarding-jetbrains.properties
-        _cxide_default=off
-        return 0
-    fi
-    if cx_in_jetbrains_terminal; then
-        _cxide_name=cx-onboarding-jetbrains.properties
-        _cxide_default=on
         return 0
     fi
     return 1
 }
 
-# 0 (Self-Healing OFF) or 1 (ON) for the IDE file named $1 inside ~/.checkmarx, given the default $2 (on|off).
+# 0 (Self-Healing OFF) or 1 (ON) for the IDE file named $1 inside ~/.checkmarx.
 # A VALID file (exists, readable, <= 8 KB, cx_schema_version absent or 1, cx_self_healing_enabled present)
-# decides: one of false/0/no/off/disabled is OFF, any other value is ON. Otherwise the default $2 applies.
+# decides: one of false/0/no/off/disabled is OFF, any other value is ON. Otherwise (missing, invalid or no key)
+# it is OFF.
 # Lines are `key=value`; `#` comment lines, a UTF-8 BOM and CRLF are tolerated; the last occurrence wins.
 # Bytes that are not valid UTF-8 are read as-is, like cx_check.py, which reads the file with errors="replace".
 # Home mirrors Python's os.path.expanduser("~"): USERPROFILE on Windows, HOME elsewhere.
 cx_ide_self_healing_off() {
-    if [ "${2:-off}" = on ]; then _cxide_unset=1; else _cxide_unset=0; fi
     case "$(uname -s 2>/dev/null)" in
         MINGW* | MSYS* | CYGWIN*) _cxide_home="${USERPROFILE:-${HOME:-}}" ;;
         *)                        _cxide_home="${HOME:-}" ;;
     esac
-    [ -n "$_cxide_home" ] || return "$_cxide_unset"
+    [ -n "$_cxide_home" ] || return 0
     _cxide_file="$_cxide_home/.checkmarx/${1:-cx-onboarding-ide.properties}"
-    [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return "$_cxide_unset"
-    _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return "$_cxide_unset"
-    [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return "$_cxide_unset"
+    [ -f "$_cxide_file" ] && [ -r "$_cxide_file" ] || return 0
+    _cxide_size=$(wc -c < "$_cxide_file" 2>/dev/null | tr -d ' ') || return 0
+    [ -n "$_cxide_size" ] && [ "$_cxide_size" -le 8192 ] 2>/dev/null || return 0
     _cxide_state=$(LC_ALL=C awk -v bom="$(printf '\357\273\277')" '
         NR == 1 && index($0, bom) == 1 { $0 = substr($0, length(bom) + 1) }
         {
@@ -111,5 +102,5 @@ cx_ide_self_healing_off() {
         off) return 0 ;;
         on)  return 1 ;;
     esac
-    return "$_cxide_unset"
+    return 0
 }

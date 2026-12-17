@@ -98,7 +98,7 @@ if [ -z "$PYTHON_BIN" ]; then
         _cxcheck_tool=$(printf '%s' "$INPUT" | grep -o '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
         case "$_cxcheck_tool" in
             Write | Edit | MultiEdit | NotebookEdit | mcp__*)
-                if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name" "$_cxide_default"; then
+                if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name"; then
                     exit 0
                 fi
                 ;;

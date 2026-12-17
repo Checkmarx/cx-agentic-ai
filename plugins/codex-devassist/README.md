@@ -178,6 +178,31 @@ scan also skips a disabled engine depends on the `cx` build.
 Malicious packages are always blocked. Needs a `cx` build with Codex severity-threshold support; an
 older `cx` blocks at every severity (the skills still apply the threshold).
 
+### Checkmarx Self-Healing in JetBrains IDEs
+
+When Codex runs inside a JetBrains IDE, this plugin follows the **Checkmarx Self-Healing** setting of the
+Checkmarx plugin for JetBrains, which writes `~/.checkmarx/cx-onboarding-jetbrains.properties`
+(`%USERPROFILE%\.checkmarx\` on Windows). Where Self-Healing is off the plugin does nothing on a file write
+(`apply_patch`) or a Checkmarx MCP call: the hooks allow at once and `cx` is not run. The login recorder and
+the Stop hook are not part of Self-Healing and run as before.
+
+| Where Codex runs | How the hook recognises it | File missing, invalid or no key |
+|---|---|---|
+| JetBrains AI chat (Air) | `IJ_MCP_LAUNCH_ORIGIN=air-chat`, or rollout originator `air-plugin:idea` / `IntelliJ Air` / `JetBrains.<product>` | **off** |
+| JetBrains terminal | originator `codex-tui`, `TERMINAL_EMULATOR` containing `jetbrains` (JetBrains-JediTerm), `TERM_PROGRAM` not `vscode` | **off** |
+| Any other terminal (the standalone `codex` CLI) | neither marker | not affected, never reads the file |
+
+A valid file (readable, at most 8 KB, `cx_schema_version` absent or `1`) decides: `cx_self_healing_enabled`
+set to `false`, `0`, `no`, `off` or `disabled` is off, any other value is on. The originator is read from the
+first line of the rollout that the hook payload's `transcript_path` names, or from
+`CODEX_INTERNAL_ORIGINATOR_OVERRIDE`. Both are undocumented Codex internals; anything unrecognised is treated
+as "not JetBrains", so the plugin keeps scanning as before.
+
+The environment a hook sees is that of the Codex process that runs it. A Codex daemon
+(`codex app-server --managed-daemon`) started in one place can serve `codex` clients started elsewhere, so a
+standalone terminal can look like the JetBrains terminal while such a daemon is running. Stop Codex
+(including the daemon) before relying on the host rule.
+
 ## Triggering Scans
 
 Checkmarx Realtime scanners run automatically on every `apply_patch` call and Checkmarx MCP tool call
