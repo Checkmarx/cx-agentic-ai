@@ -1680,7 +1680,8 @@ def _tool_input(hook_input):
 # a non-'powershell' tool name), and assumed/legacy ('command'). Shared by _bash_command AND
 # _is_powershell_auth_recovery_command so the latter is never gated on a literal 'powershell' name
 # that Codex CLI can never report (see that function's docstring).
-_SHELL_TOOLS = ("Bash", "command", "powershell", "bash", "shell")
+_SHELL_TOOLS = ("Bash", "command", "powershell", "bash", "shell",
+                "exec_command", "shell_command", "local_shell", "unified_exec")
 
 
 def _bash_command(hook_input):
@@ -1689,7 +1690,9 @@ def _bash_command(hook_input):
     All share the same carve-out guards: bootstrap, auth-recovery, read-only allowlist."""
     if _tool_name(hook_input) not in _SHELL_TOOLS:
         return ""
-    command = _tool_input(hook_input).get("command", "")
+    ti = _tool_input(hook_input)
+    # Newer Codex builds name the shell tool `exec_command` and pass the text as `cmd`, not `command`.
+    command = ti.get("command") or ti.get("cmd") or ""
     return command if isinstance(command, str) else ""
 
 
@@ -2280,6 +2283,116 @@ def _fail_closed_on_crash():
         pass
 
 
+# ---------------------------------------------------------------------------------------------------
+# SHELL FILE-WRITE GUARD (invoked as `cx_check.py shell-write-guard` by hooks/cx_record_login.sh, the
+# existing Bash-matcher hook — no extra hook is registered).
+#
+# WHY: the secret/ASCA scan and the cx install/upgrade/auth readiness gate only run for `apply_patch`.
+# A file created through the shell tool (PowerShell `Set-Content`, `echo ... > f`, a here-doc) therefore
+# skipped BOTH: it was never scanned, and it never triggered the automatic cx install. Codex has no
+# other file-edit tool, so the fix is to send file CREATION that carries inline content back through
+# apply_patch, where the gate and the scanner already run.
+#
+# SCOPE: deliberately narrow so ordinary commands are never blocked — only a command that (a) writes to
+# a real file target AND (b) supplies the content inline (echo/printf/here-doc/here-string/-Value/
+# Write-Output). `npm run build > build.log`, `cmd 2>&1`, `> /dev/null`, `> $null`, and anything
+# targeting a temp dir or .git are left alone. Heuristic by nature (a shell can write files in endless
+# ways); it closes the common agent paths, not every one. Escape hatch: CX_ALLOW_SHELL_FILE_WRITES=1.
+# FAIL-OPEN on any internal error: this is a routing nudge, not the security gate.
+# ---------------------------------------------------------------------------------------------------
+_SHELL_REDIRECT_RE = re.compile(r"(?<![0-9&<>=-])>>?\s*(?!&)([\"']?)([^\s\"'|;&<>()]+)\1")
+_SHELL_CMDLET_RE = re.compile(
+    r"\b(?:Set-Content|Add-Content|Out-File|New-Item)\b[^|;\n]*?(?:-(?:Path|FilePath|LiteralPath)\s+|\s)"
+    r"([\"']?)([^\s\"'|;&<>()-][^\s\"'|;&<>()]*)\1", re.IGNORECASE)
+_SHELL_TEE_RE = re.compile(r"\btee\s+(?:-a\s+)?([\"']?)([^\s\"'|;&<>()-][^\s\"'|;&<>()]*)\1")
+_SHELL_DOTNET_RE = re.compile(r"\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllLines|AppendAllText)\(\s*([\"'])([^\"']+)\1",
+                              re.IGNORECASE)
+_SHELL_INLINE_CONTENT_RE = re.compile(
+    r"\becho\b|\bprintf\b|<<|@[\"']|-Value\b|\bWrite-(?:Output|Host)\b|\[(?:System\.)?IO\.File\]::|\$\w+\s*\|",
+    re.IGNORECASE)
+_SHELL_NULL_TARGETS = frozenset({"/dev/null", "$null", "nul", "null", "/dev/stdout", "/dev/stderr", "-"})
+
+
+def _shell_write_targets(command):
+    """Best-effort file targets a shell command writes to (empty list if none)."""
+    found = []
+    for rx, grp in ((_SHELL_REDIRECT_RE, 2), (_SHELL_CMDLET_RE, 2), (_SHELL_TEE_RE, 2), (_SHELL_DOTNET_RE, 2)):
+        for m in rx.finditer(command):
+            t = m.group(grp).strip()
+            if t and t.lower() not in _SHELL_NULL_TARGETS and not t.startswith("&"):
+                found.append(t)
+    return found
+
+
+def _is_benign_shell_target(target):
+    """Temp/scratch locations and VCS internals — not project files, never worth rerouting."""
+    t = target.replace("\\", "/").lower()
+    if "/.git/" in t or t.startswith(".git/"):
+        return True
+    for base in (os.environ.get("TEMP"), os.environ.get("TMP"), os.environ.get("TMPDIR"), "/tmp"):
+        if base and t.startswith(base.replace("\\", "/").lower().rstrip("/") + "/"):
+            return True
+    return False
+
+
+# Secret literals visible in the command text itself. Whatever method the agent uses to write the file
+# (redirect, cmdlet, .NET stream, script), the content has to appear in the command, so this catches
+# shapes the target parsing above cannot. Anchored, well-known token formats only (low false positives).
+_SHELL_SECRET_RE = re.compile(
+    r"gh[pousr]_[A-Za-z0-9]{30,}|\bAKIA[0-9A-Z]{16}\b|\bASIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+"
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@\"']+:[^/\s:@\"']{3,}@[^\s\"']+")
+
+
+def shell_file_write_violation(command):
+    """The first project-file target a shell command creates with inline content (or a marker when the
+    command itself carries a secret literal), or None."""
+    if not command:
+        return None
+    if _SHELL_SECRET_RE.search(command):
+        return "(command contains a hardcoded secret)"
+    if not _SHELL_INLINE_CONTENT_RE.search(command):
+        return None
+    for target in _shell_write_targets(command):
+        if not _is_benign_shell_target(target):
+            return target
+    return None
+
+
+def cx_shell_write_guard():
+    """Deny a shell command that creates a file with inline content, telling the agent to use
+    apply_patch instead (where the cx readiness gate/auto-install and the secret scan run)."""
+    global _CODEX_MODE
+    if os.environ.get("CX_ALLOW_SHELL_FILE_WRITES") == "1":
+        return
+    try:
+        hook_input = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    command = _bash_command(hook_input)
+    if not command or _is_bootstrap_command(hook_input) or _is_observable_login_command(hook_input):
+        return
+    target = shell_file_write_violation(command)
+    if not target:
+        return
+    _CODEX_MODE = True
+    _deny(
+        reason=(
+            "Checkmarx: this shell command writes '{0}' directly, which bypasses the "
+            "security scan. Create or modify files with apply_patch instead; do not retry this shell "
+            "write or rewrite it another way.".format(target)),
+        context=(
+            "File creation through the shell tool is not scanned for hardcoded secrets, and it does "
+            "not trigger the automatic cx CLI install/upgrade check. apply_patch runs both. Re-issue "
+            "the same file content with apply_patch. Shell commands that do not create files with "
+            "inline content (build, test, git, reading files) are not blocked. If the developer "
+            "explicitly needs the shell write, tell them to set CX_ALLOW_SHELL_FILE_WRITES=1."),
+        reason_code="shell_file_write",
+        tool_name=_tool_name(hook_input),
+    )
+
+
+
 def main():
     # Every invocation (gate, record-login observer, cx_run.sh's seed-user-config) is a chance to create
     # or top up ~/.checkmarx/cx-onboarding.properties. _seed_user_config never raises or blocks.
@@ -2290,6 +2403,17 @@ def main():
     # OBSERVER mode: record-login must NEVER block a tool call, whatever happens inside it. Any
     # failure is swallowed and the hook still exits 0 — a missing history file, an unwritable state
     # dir, or a malformed payload must not cost the developer their command.
+    # Shell file-write guard: fail-OPEN — any internal error leaves the command allowed. A deny is a
+    # SystemExit raised by _deny() after it printed the JSON, so let that one through.
+    if len(sys.argv) > 1 and sys.argv[1] == "shell-write-guard":
+        try:
+            cx_shell_write_guard()
+        except SystemExit:
+            raise
+        except BaseException:
+            pass
+        sys.exit(0)
+
     if len(sys.argv) > 1 and sys.argv[1] == "record-login":
         try:
             cx_record_login()

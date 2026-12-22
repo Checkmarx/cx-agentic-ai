@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|exec_command|shell|shell_command|local_shell|unified_exec|PowerShell",
         "hooks": [
           {
             "type": "command",

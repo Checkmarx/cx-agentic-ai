@@ -56,6 +56,42 @@ INPUT=$(cat) || exit 0
 # the old payload-wide behaviour rather than skipping a real login.
 _cxrl_cmd=${INPUT#*'"command":'}
 
+# SHELL FILE-WRITE GUARD (second job of this hook; see cx_check.py "SHELL FILE-WRITE GUARD"). A shell
+# command that creates a file with inline content skips the apply_patch gate and scanner, so it is
+# denied with an instruction to use apply_patch. Cheap pure-shell prefilter first: only commands that
+# contain a redirect target or a file-writing cmdlet reach Python, which then decides. Fail-open — if
+# Python is missing or crashes nothing is printed and the command proceeds.
+case "$INPUT" in
+    *'"tool_name":"'* | *'"tool_name": "'*)
+        # The hooks.json matcher already limits this hook to shell tools (Bash, exec_command, ...);
+        # Python re-checks the tool name. The patterns below also cover secret literals and .NET/stream
+        # writers, which have no redirect or cmdlet to key on.
+        case "$INPUT" in
+            *'>'[!\&]* | *Set-Content* | *Add-Content* | *Out-File* | *New-Item* | *'tee '* | *File\]::* | *FileStream* | *StreamWriter* | *WriteAll* | *AppendAll* | *ghp_* | *gho_* | *ghu_* | *ghs_* | *AKIA* | *ASIA* | *'PRIVATE KEY'* | *xox[baprs]-* | *hooks.slack.com* | *'://'*:*@*)
+                case "$0" in
+                    */*)  _cxrl_dir=${0%/*} ;;
+                    *\\*) _cxrl_dir=${0%\\*} ;;
+                    *)    _cxrl_dir=. ;;
+                esac
+                _cxrl_py_script="$_cxrl_dir/cx_check.py"
+                if command -v cygpath >/dev/null 2>&1; then
+                    _cxrl_py_script=$(cygpath -w "$_cxrl_py_script" 2>/dev/null) || _cxrl_py_script="$_cxrl_dir/cx_check.py"
+                fi
+                export PYTHONUTF8=1
+                set -f
+                for _py in python3 python "py -3"; do
+                    # shellcheck disable=SC2086
+                    set -- $_py
+                    command -v "$1" >/dev/null 2>&1 || continue
+                    _cxrl_out=$(printf '%s' "$INPUT" | $_py "$_cxrl_py_script" shell-write-guard 2>/dev/null) \
+                        && { [ -n "$_cxrl_out" ] && printf '%s\n' "$_cxrl_out" && exit 0; break; }
+                done
+                set +f
+                ;;
+        esac
+        ;;
+esac
+
 # `cx` first because it is the most selective: _OBSERVABLE_LOGIN_RE requires an executable token ending
 # in cx/cx.exe, so a real login ALWAYS contains that substring — this cannot under-match. Bracket
 # classes make both tests case-insensitive to match that regex's re.IGNORECASE; a case-sensitive

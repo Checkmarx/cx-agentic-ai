@@ -208,6 +208,8 @@ Every gated tool call runs a **two-stage PreToolUse chain**:
 2. **The scanner** — a native `cx hooks codex-*` subcommand that performs the actual analysis and
    decides whether to allow or block the action.
 
+**Shell file writes are sent back to `apply_patch`.** The scan and the automatic `cx` install/upgrade check run only for `apply_patch`, so a file created through the shell tool (`Set-Content`, `echo ... > f`, a here-doc) would skip both. The existing `Bash`-matcher hook (`hooks/cx_record_login.sh`) therefore denies a shell command that writes a project file with inline content and tells the agent to use `apply_patch`. Other shell commands (build, test, git, `> /dev/null`, temp files) are not blocked. This is a heuristic, not a complete shell parser. Set `CX_ALLOW_SHELL_FILE_WRITES=1` to disable it.
+
 `hooks/hooks.json` wires the following:
 
 | Tool event | Gate | Native scanner | What it checks |
