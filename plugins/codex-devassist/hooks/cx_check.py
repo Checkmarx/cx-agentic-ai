@@ -626,7 +626,7 @@ def _is_authenticated(identity=None):
 # dependency: `cx hooks` should fail CLOSED when unauthenticated AND accept the same OAuth credential
 # `cx auth validate` already accepts; until then the agent-hooks scanner requires an API key.)
 _SCANNER_SCAN = "scan"                # scanner is authenticated → it will actually scan
-_SCANNER_PASSTHROUGH = "passthrough"  # scanner is unauthenticated → silent allow-everything, NO scan
+_SCANNER_ALLOW_ALL = "allow_all"  # scanner is unauthenticated → silent allow-everything, NO scan
 _SCANNER_UNKNOWN = "unknown"          # probe inconclusive (spawn error / timeout) → defer to stage 2
 _SCANNER_UNLICENSED = "unlicensed"    # authenticated but NO AI-scan license → cx pass-through, NO scan
 _SCANNER_PASSTHROUGH_MARKER = "pass-through mode (not authenticated)"  # legacy --debug fallback only
@@ -1436,7 +1436,7 @@ def _credential_is_fresh(within_seconds=180):
 def _probe_scanner_passthrough():
     """Ask the cx CLI whether its scanner is authenticated via the machine-readable
     `cx hooks check-auth` probe (exit code + JSON on stdout) — no --debug log scraping. Maps
-    not-authenticated → _SCANNER_PASSTHROUGH (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
+    not-authenticated → _SCANNER_ALLOW_ALL (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
     (block by default — cx runs the scanner in pass-through when unlicensed, so a write would be
     UNSCANNED); ready → _SCANNER_SCAN (allow); any spawn error/timeout → _SCANNER_UNKNOWN (defer to
     stage 2). Falls back to the legacy --debug stderr marker on an OLDER cx that predates `check-auth`
@@ -1461,7 +1461,7 @@ def _probe_scanner_passthrough():
     if not isinstance(payload, dict) or "scannerReady" not in payload:
         return _legacy_probe_scanner_passthrough()
     if result.returncode == _CHECK_AUTH_EXIT_UNAUTHENTICATED or payload.get("authenticated") is False:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if result.returncode == _CHECK_AUTH_EXIT_UNLICENSED or payload.get("licensed") is False:
         return _SCANNER_UNLICENSED
     if payload.get("scannerReady") is True or result.returncode == _CHECK_AUTH_EXIT_READY:
@@ -1474,7 +1474,7 @@ def _legacy_probe_scanner_passthrough():
     --debug` on a BENIGN in-memory payload and inspect stderr.
     A PreToolUse hook only INSPECTS the proposed content — it never writes the file — and benign
     content yields no finding even when the scanner does run, so the probe has no side effect and
-    never blocks on a real vuln. Returns _SCANNER_PASSTHROUGH when the scanner reports it is
+    never blocks on a real vuln. Returns _SCANNER_ALLOW_ALL when the scanner reports it is
     unauthenticated, _SCANNER_SCAN when it ran without that marker, _SCANNER_UNKNOWN on any spawn
     error/timeout. Never raises."""
     probe_path = _state_path("cx_scanner_probe.txt") or os.path.join(
@@ -1496,14 +1496,14 @@ def _legacy_probe_scanner_passthrough():
         return _SCANNER_UNKNOWN
     stderr = (result.stderr or b"").decode("utf-8", "replace")
     if _SCANNER_PASSTHROUGH_MARKER in stderr:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if _SCANNER_UNLICENSED_MARKER in stderr:
         return _SCANNER_UNLICENSED
     return _SCANNER_SCAN
 
 
 def _scanner_state(identity=None):
-    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_PASSTHROUGH, or
+    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_ALLOW_ALL, or
     _SCANNER_UNKNOWN. Only the positive scan result is cached (a pass-through/unknown is never masked);
     keyed on the resolved cx binary AND the credential-file mtime, so a credential fix (or break) is
     reflected on the next gated call."""
@@ -2201,7 +2201,7 @@ def cx_check():
             tool_name=tool,
             version_state=state,
         )
-    if scanner == _SCANNER_PASSTHROUGH:
+    if scanner == _SCANNER_ALLOW_ALL:
         _deny(
             reason=(
                 "The Checkmarx CLI authenticated, but its security SCANNER could not — it is running "

@@ -331,7 +331,7 @@ class TestScannerPassthrough(unittest.TestCase):
 
     def test_passthrough_denies_visibly_on_write(self):
         decision, code = run(write("Runtime.getRuntime().exec(userInput)"),
-                             authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
         self.assertIn("/cx-cli-setup", LAST_OUTPUT["additionalContext"])
@@ -339,7 +339,7 @@ class TestScannerPassthrough(unittest.TestCase):
 
     def test_passthrough_blocks_bash_too(self):
         decision, code = run(bash("npm test"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
 
@@ -359,26 +359,26 @@ class TestScannerPassthrough(unittest.TestCase):
     def test_unauthenticated_message_takes_precedence(self):
         # If validate itself fails, the unauthenticated deny fires before the scanner probe.
         decision, code = run(bash("npm test"), authed=False,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
 
     def test_auth_recovery_bypasses_passthrough(self):
         # `cx auth login` must still run while the scanner is in pass-through — it's how you fix it.
         decision, code = run(bash("cx auth login"), authed=False,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertIsNone(decision)
         self.assertEqual(code, 0)
 
     def test_configure_apikey_bypasses_passthrough(self):
         decision, code = run(bash("cx configure set --prop-name cx_apikey --prop-value X"),
-                             authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertIsNone(decision)
         self.assertEqual(code, 0)
 
     def test_bootstrap_bypasses_passthrough(self):
         decision, code = run(bash('bash "%s" install' % BOOTSTRAP), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "allow")
         self.assertEqual(code, 0)
 
@@ -417,7 +417,7 @@ class TestRecoveryMessaging(unittest.TestCase):
         self._assert_oauth_apikey_split(LAST_OUTPUT["additionalContext"])
 
     def test_scanner_passthrough_message_distinguishes_oauth_from_apikey(self):
-        decision, code = run(write("x"), authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+        decision, code = run(write("x"), authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self._assert_oauth_apikey_split(LAST_OUTPUT["additionalContext"])
 
@@ -504,7 +504,7 @@ class TestScannerProbe(unittest.TestCase):
     def test_marker_means_passthrough(self):
         self._stub_run(lambda *a, **k: _fake_proc(
             stderr=b"2026/.. hooks: running in pass-through mode (not authenticated)\n"))
-        self.assertEqual(cx_check._probe_scanner_passthrough(), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(cx_check._probe_scanner_passthrough(), cx_check._SCANNER_ALLOW_ALL)
 
     def test_no_marker_means_scan(self):
         self._stub_run(lambda *a, **k: _fake_proc(
@@ -571,9 +571,9 @@ class TestScannerCache(unittest.TestCase):
         self.assertEqual(self.calls, 1)  # cred changed → re-probe
 
     def test_passthrough_is_never_cached(self):
-        self._probe(cx_check._SCANNER_PASSTHROUGH)
-        self.assertEqual(cx_check._scanner_state(("/p", 1.0)), cx_check._SCANNER_PASSTHROUGH)
-        self._probe(cx_check._SCANNER_PASSTHROUGH)
+        self._probe(cx_check._SCANNER_ALLOW_ALL)
+        self.assertEqual(cx_check._scanner_state(("/p", 1.0)), cx_check._SCANNER_ALLOW_ALL)
+        self._probe(cx_check._SCANNER_ALLOW_ALL)
         cx_check._scanner_state(("/p", 1.0))
         self.assertEqual(self.calls, 1)  # not cached → re-probed
 
@@ -1511,7 +1511,7 @@ class ScannerProbeCheckAuthTests(unittest.TestCase):
                 stdout=b'{"scannerReady":false,"authenticated":false,"licensed":false,'
                        b'"state":"unauthenticated"}',
                 returncode=2)
-        self.assertEqual(self._probe(stub), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(self._probe(stub), cx_check._SCANNER_ALLOW_ALL)
 
     def test_spawn_error_is_unknown(self):
         def stub(cmd, **kw):
@@ -1526,7 +1526,7 @@ class ScannerProbeCheckAuthTests(unittest.TestCase):
                                   stdout=b"", returncode=1)
             return _fake_proc(
                 stderr=b"hooks: running in pass-through mode (not authenticated)\n", returncode=0)
-        self.assertEqual(self._probe(stub), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(self._probe(stub), cx_check._SCANNER_ALLOW_ALL)
 
     def test_old_cx_falls_back_to_legacy_scan(self):
         def stub(cmd, **kw):
@@ -1729,7 +1729,7 @@ class TestCopilotCLIInputs(unittest.TestCase):
 
     def test_command_gates_scanner_passthrough(self):
         decision, code = run(copilot_command("npm test"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 0)
 
@@ -1757,7 +1757,7 @@ class TestCopilotCLIInputs(unittest.TestCase):
 
     def test_create_gates_scanner_passthrough(self):
         decision, code = run(copilot_create("/src/foo.py"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 0)
 

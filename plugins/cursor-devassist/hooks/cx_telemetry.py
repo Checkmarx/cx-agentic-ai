@@ -460,7 +460,25 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
         return ""
 
 
+_WORKER_MODES = frozenset({"context", "auth", "failures"})
+_MAX_WORKER_ARG_LEN = 1024
+
+
+def _worker_args_ok(args):
+    """The worker is launched with argv built partly from state files and cx output. Allow only a known
+    mode first and plain strings after it (no control characters, bounded length) so a tampered state
+    file cannot smuggle anything unexpected into the child's command line."""
+    if not args or args[0] not in _WORKER_MODES:
+        return False
+    return all(isinstance(a, str) and len(a) <= _MAX_WORKER_ARG_LEN
+               and not any(ord(c) < 32 or ord(c) == 127 for c in a) for a in args)
+
+
 def _spawn_worker(args):
+    args = list(args)
+    if not _worker_args_ok(args):
+        _LOG.error("refusing to spawn telemetry worker with unexpected arguments")
+        return
     kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "close_fds": True}
     if os.name == "nt":
@@ -768,7 +786,7 @@ def _claim_cx_failed_logins(state_dir):
         os.remove(claimed)
     entries = json.loads(raw) if len(raw) <= _MAX_STATE_BYTES else []
     failures = []
-    for entry in entries if isinstance(entries, list) else []:
+    for entry in entries[:_MAX_FAILED_LOGINS] if isinstance(entries, list) else []:
         if not isinstance(entry, dict) or not _is_number(entry.get("at")) \
                 or entry.get("method") not in _CX_AUTH_METHODS:
             continue
@@ -785,7 +803,7 @@ def _merge_cx_failed_logins(state_dir, now):
         return
     state = _read_state(state_dir)
     failures = _failed_logins(state, now)
-    for failure in cx_failures:
+    for failure in cx_failures[:_MAX_FAILED_LOGINS]:
         inferred = next((f for f in failures if "reason" not in f and f.get("method") == failure["method"]
                          and -_CLOCK_SKEW <= failure["at"] - f["at"] <= LOGIN_WAIT + _CLOCK_SKEW), None)
         if inferred is not None:
