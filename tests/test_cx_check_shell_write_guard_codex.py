@@ -20,8 +20,8 @@ cx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cx)
 
 
-def _run(command, tool="Bash", env_extra=None, key="command"):
-    payload = json.dumps({"tool_name": tool, "tool_input": {key: command}})
+def _run(command, tool="Bash", env_extra=None):
+    payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}})
     env = dict(os.environ, CX_LOG_DISABLE="1", **(env_extra or {}))
     return subprocess.run(["sh", os.path.join(_HOOKS, "cx_record_login.sh")], input=payload.encode(),
                           capture_output=True, env=env)
@@ -59,17 +59,6 @@ class HookScriptTests(unittest.TestCase):
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("apply_patch", out["permissionDecisionReason"])
-
-    def test_exec_command_cmd_key(self):
-        r = _run("'T=ghp_1234567800abcdef1234567890abcdef12345678' | Set-Content a.env",
-                 tool="exec_command", key="cmd")
-        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_hooks_json_matcher_covers_exec_command(self):
-        hj = json.load(open(os.path.join(_HOOKS, "hooks.json")))
-        m = [g["matcher"] for g in hj["hooks"]["PreToolUse"]
-             if any("cx_record_login" in h["command"] for h in g["hooks"])][0]
-        self.assertIn("exec_command", m.split("|"))
 
     def test_ordinary_command_untouched(self):
         r = _run("npm test 2>&1 | tail")

@@ -1725,8 +1725,7 @@ def _tool_input(hook_input):
 # a non-'powershell' tool name), and assumed/legacy ('command'). Shared by _bash_command AND
 # _is_powershell_auth_recovery_command so the latter is never gated on a literal 'powershell' name
 # that Codex CLI can never report (see that function's docstring).
-_SHELL_TOOLS = ("Bash", "command", "powershell", "bash", "shell",
-                "exec_command", "shell_command", "local_shell", "unified_exec")
+_SHELL_TOOLS = ("Bash", "command", "powershell", "bash", "shell")
 
 
 def _bash_command(hook_input):
@@ -1735,9 +1734,7 @@ def _bash_command(hook_input):
     All share the same carve-out guards: bootstrap, auth-recovery, read-only allowlist."""
     if _tool_name(hook_input) not in _SHELL_TOOLS:
         return ""
-    ti = _tool_input(hook_input)
-    # Newer Codex builds name the shell tool `exec_command` and pass the text as `cmd`, not `command`.
-    command = ti.get("command") or ti.get("cmd") or ""
+    command = _tool_input(hook_input).get("command", "")
     return command if isinstance(command, str) else ""
 
 

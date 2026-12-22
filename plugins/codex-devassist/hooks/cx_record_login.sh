@@ -63,7 +63,7 @@ _cxrl_cmd=${INPUT#*'"command":'}
 # Python is missing or crashes nothing is printed and the command proceeds.
 case "$INPUT" in
     *'"tool_name":"'* | *'"tool_name": "'*)
-        # The hooks.json matcher already limits this hook to shell tools (Bash, exec_command, ...);
+        # The hooks.json matcher already limits this hook to shell tool (Bash);
         # Python re-checks the tool name. The patterns below also cover secret literals and .NET/stream
         # writers, which have no redirect or cmdlet to key on.
         case "$INPUT" in
