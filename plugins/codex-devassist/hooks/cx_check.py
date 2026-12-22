@@ -326,6 +326,51 @@ def _bootstrap_copilot_cli_instruction(mode):
     )
 
 
+_AUTOINSTALL_STAMP = _state_path("cx_autoinstall_started")
+_AUTOINSTALL_LOG = _state_path("cx_autoinstall.log")
+_AUTOINSTALL_COOLDOWN = 10 * 60  # seconds before another background install attempt
+
+
+def _start_background_install():
+    """Codex only: start the bundled bootstrap (download + checksum-verify + install of cx) detached, from
+    the HOOK process.
+
+    WHY: the agent normally installs cx by running the bootstrap in ITS shell, but Codex runs that shell
+    in a sandbox, and on Windows Git Bash cannot start there ("couldn't create signal pipe, Win32 error
+    5") — the install then never happens and the developer is stuck. The hook process is not sandboxed
+    (it already runs `sh` and cx), so it can do the install itself. Same script, same checksum
+    verification, same canonical store; only who launches it changes.
+
+    Returns "started", "running" (an attempt began within the cooldown — don't start another) or
+    "unavailable" (no state dir / no sh / spawn failed). Never raises."""
+    try:
+        if not _AUTOINSTALL_STAMP or not _AUTOINSTALL_LOG:
+            return "unavailable"
+        try:
+            if time.time() - os.path.getmtime(_AUTOINSTALL_STAMP) < _AUTOINSTALL_COOLDOWN:
+                return "running"
+        except OSError:
+            pass
+        sh = shutil.which("sh")
+        script = _bootstrap_script_path()
+        if not sh or not os.path.isfile(script):
+            return "unavailable"
+        with open(_AUTOINSTALL_STAMP, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+        log = open(_AUTOINSTALL_LOG, "ab")
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED|NEW_GROUP|NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen([sh, script.replace("\\", "/"), "install"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, close_fds=True, **kwargs)
+        log.close()
+        return "started"
+    except Exception:
+        return "unavailable"
+
+
 def _cx_bash_token():
     """The gate's resolved cx as a single Bash-safe token, for embedding in deny messages the agent
     runs in its OWN shell. On a first-install session cx sits in the canonical store but NOT on the
@@ -1911,10 +1956,24 @@ def cx_check():
             "(its directory is empty in ${PLUGIN_ROOT} in your shell, so use this literal "
             "command):\n    " + _bootstrap_command_str("install")
         )
+        _auto_note = ""
+        if _CODEX_MODE:
+            _auto = _start_background_install()
+            if _auto in ("started", "running"):
+                _install_instruction = (
+                    "The plugin has {0} the cx install in the background (download + checksum "
+                    "verification; log: {1}). Do NOT run the bootstrap yourself — the Codex sandbox "
+                    "can block Git Bash on Windows. Wait about a minute, then retry the same "
+                    "apply_patch; once cx is installed the next step is authentication ({2}). If it "
+                    "is still not installed after several minutes, read that log and tell the "
+                    "developer what failed."
+                ).format("started" if _auto == "started" else "already started",
+                         _AUTOINSTALL_LOG, _setup_invocation())
+                _auto_note = " The cx CLI is being installed automatically — retry in about a minute."
         _deny(
             reason=(
                 "The Checkmarx CLI (cx) is not installed. Security scanning cannot run, so this "
-                "operation is BLOCKED. Run {0} to install and authenticate it, then retry."
+                "operation is BLOCKED." + _auto_note + " Run {0} to install and authenticate it, then retry."
             ).format(_setup_invocation()),
             context=(
                 "cx CLI is not installed on this machine (not found via CX_BINARY, the canonical "

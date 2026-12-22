@@ -6,7 +6,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOOKS = os.path.join(_ROOT, "plugins", "codex-devassist", "hooks")
@@ -84,6 +87,43 @@ class HookScriptTests(unittest.TestCase):
         r = subprocess.run(["sh", os.path.join(_HOOKS, "cx_record_login.sh")], input=b"not json",
                            capture_output=True)
         self.assertEqual((r.returncode, r.stdout), (0, b""))
+
+
+class BackgroundInstallTests(unittest.TestCase):
+    """Hook-launched cx install (the sandboxed agent shell cannot run Git Bash on Windows)."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.stamp, self.log = os.path.join(d, "stamp"), os.path.join(d, "install.log")
+        self.patches = [mock.patch.object(cx, "_AUTOINSTALL_STAMP", self.stamp),
+                        mock.patch.object(cx, "_AUTOINSTALL_LOG", self.log),
+                        mock.patch.object(cx.shutil, "which", return_value="/usr/bin/sh")]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_starts_once_then_cooldown(self):
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "started")
+            self.assertEqual(cx._start_background_install(), "running")
+        self.assertEqual(popen.call_count, 1)
+        argv = popen.call_args[0][0]
+        self.assertTrue(argv[1].endswith("scripts/cx-bootstrap.sh"))
+        self.assertEqual(argv[2], "install")
+
+    def test_retries_after_cooldown(self):
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            cx._start_background_install()
+            old = time.time() - cx._AUTOINSTALL_COOLDOWN - 5
+            os.utime(self.stamp, (old, old))
+            self.assertEqual(cx._start_background_install(), "started")
+        self.assertEqual(popen.call_count, 2)
+
+    def test_no_sh_or_spawn_error_is_unavailable(self):
+        with mock.patch.object(cx.shutil, "which", return_value=None):
+            self.assertEqual(cx._start_background_install(), "unavailable")
+        with mock.patch.object(cx.subprocess, "Popen", side_effect=OSError):
+            self.assertEqual(cx._start_background_install(), "unavailable")
 
 
 if __name__ == "__main__":
