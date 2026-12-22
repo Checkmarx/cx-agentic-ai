@@ -436,10 +436,15 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
         if client == "copilot-vscode" and agent_executable:
             args += ["--agent-executable", agent_executable]
         if auth_due:
-            method = state.get("auth_method") if login else ""
-            args += ["--auth-method", _safe(method)]
-            baseline = state.get("pending_session") if login else ""
-            args += ["--session-baseline", _safe(baseline, 128)]
+            # Nothing read from the state file is put on the worker's command line: the method is
+            # mapped to one of the two known labels, and the worker reads the session baseline from
+            # the state file itself (--baseline-source state) instead of receiving it as an argument.
+            recorded_method = state.get("auth_method") if login else ""
+            method = AUTH_METHOD_OAUTH if recorded_method == AUTH_METHOD_OAUTH \
+                else AUTH_METHOD_APIKEY if recorded_method == AUTH_METHOD_APIKEY else ""
+            args += ["--auth-method", method]
+            if login:
+                args += ["--baseline-source", "state"]
             if client == "copilot-vscode" and agent_session_id and _safe(agent_session_id, 128) == agent_session_id:
                 args += ["--agent-session-id", agent_session_id]
             # Recorded BEFORE spawning so concurrent gate passes do not each start a sender. The
@@ -708,12 +713,21 @@ def worker_main(argv):
         cx_exe = opts.get("cx", "cx")
         send_failed_logins(state_dir, client, cx_exe, agent_ver, plugin_ver)
         if client != "copilot-vscode" and login_sends_auth_telemetry(cx_exe) \
-                and _login_reported_by_cx(opts.get("session-baseline", "")):
+                and _login_reported_by_cx(_session_baseline(state_dir, opts)):
             _mark_auth_sent(state_dir)
         else:
             send_auth_event(state_dir, client, cx_exe, agent_ver, plugin_ver, opts.get("auth-method", ""),
                             agent_session_id=opts.get("agent-session-id", ""))
     return 0
+
+
+def _session_baseline(state_dir, opts):
+    """The cx session id recorded when the login was seen. Read from the state file here, in the worker,
+    rather than passed on the command line; only for a login (--baseline-source state)."""
+    if opts.get("baseline-source") != "state":
+        return ""
+    baseline = _read_state(state_dir).get("pending_session", "")
+    return _safe(baseline, 128) if isinstance(baseline, str) else ""
 
 
 def _login_reported_by_cx(baseline):
@@ -785,8 +799,11 @@ def _claim_cx_failed_logins(state_dir):
     finally:
         os.remove(claimed)
     entries = json.loads(raw) if len(raw) <= _MAX_STATE_BYTES else []
+    if not isinstance(entries, list):
+        return []
     failures = []
-    for entry in entries[:_MAX_FAILED_LOGINS] if isinstance(entries, list) else []:
+    for index in range(min(len(entries), _MAX_FAILED_LOGINS)):
+        entry = entries[index]
         if not isinstance(entry, dict) or not _is_number(entry.get("at")) \
                 or entry.get("method") not in _CX_AUTH_METHODS:
             continue
@@ -803,7 +820,8 @@ def _merge_cx_failed_logins(state_dir, now):
         return
     state = _read_state(state_dir)
     failures = _failed_logins(state, now)
-    for failure in cx_failures[:_MAX_FAILED_LOGINS]:
+    for index in range(min(len(cx_failures), _MAX_FAILED_LOGINS)):
+        failure = cx_failures[index]
         inferred = next((f for f in failures if "reason" not in f and f.get("method") == failure["method"]
                          and -_CLOCK_SKEW <= failure["at"] - f["at"] <= LOGIN_WAIT + _CLOCK_SKEW), None)
         if inferred is not None:

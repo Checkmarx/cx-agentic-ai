@@ -46,7 +46,8 @@ class TelemetryHardeningTests(unittest.TestCase):
                 while len(raw) > m._MAX_STATE_BYTES:
                     entries = entries[:-10]
                     raw = json.dumps(entries)
-                open(os.path.join(sd, m.CX_FAILED_LOGINS_FILE), "w").write(raw)
+                with open(os.path.join(sd, m.CX_FAILED_LOGINS_FILE), "w") as f:
+                    f.write(raw)
                 self.assertLessEqual(len(m._claim_cx_failed_logins(sd)), m._MAX_FAILED_LOGINS, d)
 
 
