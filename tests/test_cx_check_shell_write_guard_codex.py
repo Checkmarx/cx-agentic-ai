@@ -6,7 +6,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOOKS = os.path.join(_ROOT, "plugins", "codex-devassist", "hooks")
@@ -75,14 +78,65 @@ class HookScriptTests(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, b""))
 
 
-class InstallInstructionTests(unittest.TestCase):
-    def test_no_hidden_background_install(self):
-        self.assertFalse(hasattr(cx, "_start_background_install"))
+class BackgroundInstallTests(unittest.TestCase):
+    """Hook-launched cx install (the sandboxed agent shell cannot run Git Bash on Windows)."""
 
-    def test_codex_install_message_asks_for_escalation(self):
-        src = open(os.path.join(_HOOKS, "cx_check.py"), encoding="utf-8").read()
-        self.assertIn("require_escalated", src)
-        self.assertIn("couldn't create signal pipe", src)
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.stamp, self.log = os.path.join(d, "stamp"), os.path.join(d, "install.log")
+        self.patches = [mock.patch.object(cx, "_AUTOINSTALL_STAMP", self.stamp),
+                        mock.patch.object(cx, "_AUTOINSTALL_LOG", self.log),
+                        mock.patch.object(cx.shutil, "which", return_value="/usr/bin/sh")]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_starts_once_then_cooldown(self):
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "started")
+            self.assertEqual(cx._start_background_install(), "running")
+        self.assertEqual(popen.call_count, 1)
+        argv = popen.call_args[0][0]
+        self.assertTrue(argv[1].endswith("scripts/cx-bootstrap.sh"))
+        self.assertEqual(argv[2], "install")
+
+    def test_retries_after_cooldown(self):
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            cx._start_background_install()
+            old = time.time() - cx._AUTOINSTALL_COOLDOWN - 5
+            os.utime(self.stamp, (old, old))
+            self.assertEqual(cx._start_background_install(), "started")
+        self.assertEqual(popen.call_count, 2)
+
+    def _stamp_old_with_log(self, text):
+        open(self.stamp, "w").write("1")
+        old = time.time() - cx._AUTOINSTALL_COOLDOWN - 5
+        os.utime(self.stamp, (old, old))
+        open(self.log, "w").write(text)
+
+    def test_no_respawn_when_installed_then_removed(self):
+        self._stamp_old_with_log("Done. cx is installed at: C:\\x\\cx.exe\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "removed")
+        popen.assert_not_called()
+
+    def test_no_respawn_when_bootstrap_saw_deletion(self):
+        self._stamp_old_with_log("ERROR: cx was placed at C:\\x but has since been DELETED. ...\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "deleted")
+        popen.assert_not_called()
+
+    def test_retries_after_failed_attempt(self):
+        self._stamp_old_with_log("ERROR: could not download\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "started")
+        self.assertEqual(popen.call_count, 1)
+
+    def test_no_sh_or_spawn_error_is_unavailable(self):
+        with mock.patch.object(cx.shutil, "which", return_value=None):
+            self.assertEqual(cx._start_background_install(), "unavailable")
+        with mock.patch.object(cx.subprocess, "Popen", side_effect=OSError):
+            self.assertEqual(cx._start_background_install(), "unavailable")
 
 
 if __name__ == "__main__":

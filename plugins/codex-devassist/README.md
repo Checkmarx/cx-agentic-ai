@@ -106,8 +106,9 @@ After step 3 (installing the plugin):
 
 3. On the next gated file-write operation, the plugin verifies that the minimum required version of
    the Checkmarx CLI is installed. If it isn't already installed, it installs automatically (with
-   download checksum verification). On Codex Windows the agent must run the bootstrap with escalated permissions (outside the sandbox), because Git Bash cannot start inside it;
-   the deny message says so. If the installed `cx.exe` is deleted afterwards, an endpoint-security tool removed it — ask IT to allow `%LOCALAPPDATA%\Checkmarx\cx\`.
+   download checksum verification). On Codex the install is started by the hook process itself, in the background (log:
+   `~/.checkmarx/agent-logs/codex/cx_autoinstall.log`), because the agent's sandboxed shell cannot run Git Bash on
+   Windows. The write is denied with a "retry in about a minute" message; retry once the install finishes.
 
 4. You will be prompted to authenticate with Checkmarx. The prompt asks you to choose an
    authentication method — **API Key** or **Browser sign-in (OAuth)**. If this doesn't run
