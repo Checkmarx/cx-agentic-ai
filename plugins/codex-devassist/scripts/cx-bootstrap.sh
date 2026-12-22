@@ -519,7 +519,7 @@ main() {
     if [[ -n "$resolved" && "$resolved" != "cx" ]]; then
         sleep "${CX_BOOTSTRAP_SETTLE_SECONDS:-5}"
         [[ -f "$resolved" ]] \
-            || die "cx was placed at $resolved but has since been DELETED. An endpoint-security tool (EDR/antivirus) most likely quarantined it. Check its quarantine/alert history, ask IT to allow this path (or the signed ast-cli binary), or set CX_BINARY to an approved cx location. Re-running install will not help until that is resolved."
+            || die "cx was placed at $resolved but has since been DELETED or renamed. Something outside the plugin (endpoint security?) most likely removed it. Re-running install places a fresh copy; if it keeps disappearing, ask IT to allow this path or set CX_BINARY to an approved cx location."
     fi
 
     log ""

@@ -108,7 +108,7 @@ After step 3 (installing the plugin):
    the Checkmarx CLI is installed. If it isn't already installed, it installs automatically (with
    download checksum verification). On Codex the install is started by the hook process itself, in the background (log:
    `~/.checkmarx/agent-logs/codex/cx_autoinstall.log`), because the agent's sandboxed shell cannot run Git Bash on
-   Windows. The write is denied with a "retry in about a minute" message; retry once the install finishes.
+   Windows. The write is denied with a "retry in about a minute" message; retry once the install finishes. If `cx.exe` later disappears or is renamed by something outside the plugin, the next gated write starts a fresh install the same way.
 
 4. You will be prompted to authenticate with Checkmarx. The prompt asks you to choose an
    authentication method — **API Key** or **Browser sign-in (OAuth)**. If this doesn't run

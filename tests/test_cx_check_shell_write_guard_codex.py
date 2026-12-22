@@ -114,17 +114,12 @@ class BackgroundInstallTests(unittest.TestCase):
         os.utime(self.stamp, (old, old))
         open(self.log, "w").write(text)
 
-    def test_no_respawn_when_installed_then_removed(self):
+    def test_reinstalls_when_cx_disappears_again(self):
+        # An earlier attempt finished OK but cx is gone again (renamed/removed): install a fresh copy.
         self._stamp_old_with_log("Done. cx is installed at: C:\\x\\cx.exe\n")
         with mock.patch.object(cx.subprocess, "Popen") as popen:
-            self.assertEqual(cx._start_background_install(), "removed")
-        popen.assert_not_called()
-
-    def test_no_respawn_when_bootstrap_saw_deletion(self):
-        self._stamp_old_with_log("ERROR: cx was placed at C:\\x but has since been DELETED. ...\n")
-        with mock.patch.object(cx.subprocess, "Popen") as popen:
-            self.assertEqual(cx._start_background_install(), "deleted")
-        popen.assert_not_called()
+            self.assertEqual(cx._start_background_install(), "started")
+        self.assertEqual(popen.call_count, 1)
 
     def test_retries_after_failed_attempt(self):
         self._stamp_old_with_log("ERROR: could not download\n")
