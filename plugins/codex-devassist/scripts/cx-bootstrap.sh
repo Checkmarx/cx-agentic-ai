@@ -513,6 +513,15 @@ main() {
             || die "cx was placed at $resolved but does not run (the copy may be corrupt or locked) — re-run install."
     fi
 
+    # Settle check: endpoint-security tools (EDR/AV) often delete a freshly dropped executable a few
+    # seconds AFTER it ran fine. Re-check shortly after placement so that is reported here, with the
+    # cause, instead of as a "successful" install followed by a mysteriously missing cx.
+    if [[ -n "$resolved" && "$resolved" != "cx" ]]; then
+        sleep "${CX_BOOTSTRAP_SETTLE_SECONDS:-5}"
+        [[ -f "$resolved" ]] \
+            || die "cx was placed at $resolved but has since been DELETED. An endpoint-security tool (EDR/antivirus) most likely quarantined it. Check its quarantine/alert history, ask IT to allow this path (or the signed ast-cli binary), or set CX_BINARY to an approved cx location. Re-running install will not help until that is resolved."
+    fi
+
     log ""
     log "Done. cx is installed at: ${resolved}"
     log "Activation:"

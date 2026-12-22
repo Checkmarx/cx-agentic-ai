@@ -331,6 +331,23 @@ _AUTOINSTALL_LOG = _state_path("cx_autoinstall.log")
 _AUTOINSTALL_COOLDOWN = 10 * 60  # seconds before another background install attempt
 
 
+def _autoinstall_outcome():
+    """What the last background install log says: "removed" (it reported success, but cx is absent now),
+    "deleted" (the bootstrap itself saw cx vanish after placement), "failed" or "" (unknown/none)."""
+    try:
+        with open(_AUTOINSTALL_LOG, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()[-4000:]
+    except (OSError, TypeError):
+        return ""
+    if "has since been DELETED" in text:
+        return "deleted"
+    if "Done. cx is installed at" in text:
+        return "removed"
+    if "ERROR:" in text:
+        return "failed"
+    return ""
+
+
 def _start_background_install():
     """Codex only: start the bundled bootstrap (download + checksum-verify + install of cx) detached, from
     the HOOK process.
@@ -349,6 +366,10 @@ def _start_background_install():
         try:
             if time.time() - os.path.getmtime(_AUTOINSTALL_STAMP) < _AUTOINSTALL_COOLDOWN:
                 return "running"
+            # An earlier attempt finished (log says installed or deleted) yet cx is still absent here:
+            # something removed it. Do not keep re-downloading it into the same deletion.
+            if _autoinstall_outcome() in ("removed", "deleted"):
+                return _autoinstall_outcome()
         except OSError:
             pass
         sh = shutil.which("sh")
@@ -1956,7 +1977,17 @@ def cx_check():
         _auto_note = ""
         if _CODEX_MODE:
             _auto = _start_background_install()
-            if _auto in ("started", "running"):
+            if _auto in ("removed", "deleted"):
+                _install_instruction = (
+                    "A previous automatic install of cx finished (log: {0}) but cx is NOT on disk now: "
+                    "an endpoint-security tool (EDR/antivirus) most likely deleted or quarantined it. "
+                    "Do NOT re-run the bootstrap or try to work around this. Tell the developer to check "
+                    "the security tool's quarantine/alert history for cx.exe and ask IT to allow "
+                    "%LOCALAPPDATA%\\Checkmarx\\cx\\ (or the signed ast-cli binary), or to set CX_BINARY to an "
+                    "approved cx location. Delete {1} to allow another automatic attempt afterwards."
+                ).format(_AUTOINSTALL_LOG, _AUTOINSTALL_STAMP)
+                _auto_note = " cx was installed but then removed from disk (likely endpoint security) — see details."
+            elif _auto in ("started", "running"):
                 _install_instruction = (
                     "The plugin has {0} the cx install in the background (download + checksum "
                     "verification; log: {1}). Do NOT run the bootstrap yourself — the Codex sandbox "

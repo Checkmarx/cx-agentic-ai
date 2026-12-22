@@ -108,6 +108,30 @@ class BackgroundInstallTests(unittest.TestCase):
             self.assertEqual(cx._start_background_install(), "started")
         self.assertEqual(popen.call_count, 2)
 
+    def _stamp_old_with_log(self, text):
+        open(self.stamp, "w").write("1")
+        old = time.time() - cx._AUTOINSTALL_COOLDOWN - 5
+        os.utime(self.stamp, (old, old))
+        open(self.log, "w").write(text)
+
+    def test_no_respawn_when_installed_then_removed(self):
+        self._stamp_old_with_log("Done. cx is installed at: C:\\x\\cx.exe\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "removed")
+        popen.assert_not_called()
+
+    def test_no_respawn_when_bootstrap_saw_deletion(self):
+        self._stamp_old_with_log("ERROR: cx was placed at C:\\x but has since been DELETED. ...\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "deleted")
+        popen.assert_not_called()
+
+    def test_retries_after_failed_attempt(self):
+        self._stamp_old_with_log("ERROR: could not download\n")
+        with mock.patch.object(cx.subprocess, "Popen") as popen:
+            self.assertEqual(cx._start_background_install(), "started")
+        self.assertEqual(popen.call_count, 1)
+
     def test_no_sh_or_spawn_error_is_unavailable(self):
         with mock.patch.object(cx.shutil, "which", return_value=None):
             self.assertEqual(cx._start_background_install(), "unavailable")
