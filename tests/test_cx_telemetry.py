@@ -272,6 +272,7 @@ class GatePassTest(_TempDirs):
         self.assertNotIn("--session-baseline", args)
         self.assertNotIn("old-session", args)
         self.assertEqual(args[args.index("--baseline-source") + 1], "state")
+        self.assertEqual(self.state()["auth_baseline"], "old-session")   # snapshot taken at spawn time
 
     def test_timeout_without_a_credential_change_is_not_a_login(self):
         self.mark_sent()
@@ -549,7 +550,7 @@ class SendTest(_TempDirs):
 
     def write_pending_session(self, session_id):
         with open(os.path.join(self.dir, cx_telemetry.STATE_FILE), "w", encoding="utf-8") as f:
-            json.dump({"pending_session": session_id}, f)
+            json.dump({"auth_baseline": session_id}, f)
 
     def test_worker_defers_cli_auth_to_supported_login_command(self):
         self.write_credential(100.0, session_id="new-session")

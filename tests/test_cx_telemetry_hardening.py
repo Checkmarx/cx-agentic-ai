@@ -37,6 +37,15 @@ class TelemetryHardeningTests(unittest.TestCase):
                 m._spawn_worker(["evil", "x"])
             popen.assert_not_called()
 
+    def test_claimed_failures_keep_the_newest(self):
+        for d in _COPIES:
+            m = _load(d)
+            with tempfile.TemporaryDirectory() as sd:
+                method = next(iter(m._CX_AUTH_METHODS))
+                with open(os.path.join(sd, m.CX_FAILED_LOGINS_FILE), "w") as f:
+                    json.dump([{"at": t, "method": method} for t in (1, 2, 3, 4, 5)], f)
+                self.assertEqual(sorted(x["at"] for x in m._claim_cx_failed_logins(sd)), [3, 4, 5], d)
+
     def test_claimed_failures_are_capped(self):
         for d in _COPIES:
             m = _load(d)

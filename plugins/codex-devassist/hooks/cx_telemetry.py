@@ -451,6 +451,9 @@ def on_gate_pass(state_dir, client, cx_exe, agent_version="", cred_mtime=None, n
             # worker marks the event sent only after cx reports success; otherwise it is retried
             # after AUTH_RETRY_AFTER.
             state["auth_inflight"] = now
+            # Snapshot of the session id at spawn time; the worker reads it from the state file, so a
+            # later change to pending_session cannot alter what this worker compares against.
+            state["auth_baseline"] = state.get("pending_session") if login else ""
             changed = True
         elif failures_due:
             state["failures_inflight"] = now
@@ -726,7 +729,7 @@ def _session_baseline(state_dir, opts):
     rather than passed on the command line; only for a login (--baseline-source state)."""
     if opts.get("baseline-source") != "state":
         return ""
-    baseline = _read_state(state_dir).get("pending_session", "")
+    baseline = _read_state(state_dir).get("auth_baseline", "")
     return _safe(baseline, 128) if isinstance(baseline, str) else ""
 
 
@@ -741,7 +744,7 @@ def _mark_auth_sent(state_dir):
     try:
         state = _read_state(state_dir)
         for key in ("pending_login", "pending_cred", "pending_session", "auth_method", "auth_inflight",
-                    "login_attempt"):
+                    "auth_baseline", "login_attempt"):
             state.pop(key, None)
         state["auth_sent"] = True
         _write_state(state_dir, state)
@@ -803,7 +806,7 @@ def _claim_cx_failed_logins(state_dir):
         return []
     failures = []
     for index in range(min(len(entries), _MAX_FAILED_LOGINS)):
-        entry = entries[index]
+        entry = entries[len(entries) - 1 - index]   # newest first, as the old merge-then-trim kept them
         if not isinstance(entry, dict) or not _is_number(entry.get("at")) \
                 or entry.get("method") not in _CX_AUTH_METHODS:
             continue
