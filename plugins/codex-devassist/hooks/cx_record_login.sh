@@ -79,7 +79,7 @@ case "$INPUT" in
                 fi
                 export PYTHONUTF8=1
                 set -f
-                for _py in python3 python "py -3"; do
+                for _py in python "py -3" python3; do
                     # shellcheck disable=SC2086
                     set -- $_py
                     command -v "$1" >/dev/null 2>&1 || continue
