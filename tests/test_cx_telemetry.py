@@ -268,7 +268,11 @@ class GatePassTest(_TempDirs):
         self.assertEqual(self.state()["pending_session"], "old-session")
         cx_telemetry.on_gate_pass(self.dir, "claude", "cx", cred_mtime=200.0)
         args = self.spawned[-1]
-        self.assertEqual(args[args.index("--session-baseline") + 1], "old-session")
+        # The state-file value is never put on the worker's command line; the worker reads it itself.
+        self.assertNotIn("--session-baseline", args)
+        self.assertNotIn("old-session", args)
+        self.assertEqual(args[args.index("--baseline-source") + 1], "state")
+        self.assertEqual(self.state()["auth_baseline"], "old-session")   # snapshot taken at spawn time
 
     def test_timeout_without_a_credential_change_is_not_a_login(self):
         self.mark_sent()
@@ -544,11 +548,16 @@ class SendTest(_TempDirs):
         self.assertIn("CX_AGENT_VERSION=1.7.2\n", context)
         self.assertIn("CX_PLUGIN_TYPE=CLI\n", context)
 
+    def write_pending_session(self, session_id):
+        with open(os.path.join(self.dir, cx_telemetry.STATE_FILE), "w", encoding="utf-8") as f:
+            json.dump({"auth_baseline": session_id}, f)
+
     def test_worker_defers_cli_auth_to_supported_login_command(self):
         self.write_credential(100.0, session_id="new-session")
+        self.write_pending_session("old-session")
         args = ["auth", "--state-dir", self.dir, "--client", "copilot-cli",
                 "--cx", "cx", "--agent-version", "1.7.2", "--auth-method", "OAuth",
-                "--session-baseline", "old-session"]
+                "--baseline-source", "state"]
         with mock.patch.object(cx_telemetry, "_run", return_value=(0, "sends authentication telemetry")) as run, \
                 mock.patch.object(cx_telemetry, "send_auth_event") as send:
             self.assertEqual(cx_telemetry.worker_main(args), 0)
@@ -563,8 +572,9 @@ class SendTest(_TempDirs):
         for session_id, baseline in (("same-session", "same-session"), ("", "")):
             with self.subTest(session_id=session_id):
                 self.write_credential(100.0, session_id=session_id)
+                self.write_pending_session(baseline)
                 args = ["auth", "--state-dir", self.dir, "--client", "claude", "--cx", "cx",
-                        "--agent-version", "2.1.4", "--auth-method", "APIKey", "--session-baseline", baseline]
+                        "--agent-version", "2.1.4", "--auth-method", "APIKey", "--baseline-source", "state"]
                 with mock.patch.object(cx_telemetry, "_run", return_value=(0, "sends authentication telemetry")), \
                         mock.patch.object(cx_telemetry, "send_auth_event") as send:
                     self.assertEqual(cx_telemetry.worker_main(args), 0)
@@ -579,7 +589,7 @@ class SendTest(_TempDirs):
         self.write_failures([{"method": "OAuth", "at": now - 600}, {"method": "APIKey", "at": now - 300}])
         run, calls = self.fake_run()
         args = ["auth", "--state-dir", self.dir, "--client", "claude", "--cx", "cx",
-                "--agent-version", "2.1.4", "--auth-method", "OAuth", "--session-baseline", ""]
+                "--agent-version", "2.1.4", "--auth-method", "OAuth"]
         with mock.patch.object(cx_telemetry, "_run", side_effect=run), \
                 mock.patch.object(cx_telemetry, "plugin_version", return_value="1.0.5"):
             self.assertEqual(cx_telemetry.worker_main(args), 0)

@@ -106,7 +106,9 @@ After step 3 (installing the plugin):
 
 3. On the next gated file-write operation, the plugin verifies that the minimum required version of
    the Checkmarx CLI is installed. If it isn't already installed, it installs automatically (with
-   download checksum verification).
+   download checksum verification). On Codex the install is started by the hook process itself, in the background (log:
+   `~/.checkmarx/agent-logs/codex/cx_autoinstall.log`), because the agent's sandboxed shell cannot run Git Bash on
+   Windows. The write is denied with a "retry in about a minute" message; retry once the install finishes. If `cx.exe` later disappears or is renamed by something outside the plugin, the next gated write starts a fresh install the same way.
 
 4. You will be prompted to authenticate with Checkmarx. The prompt asks you to choose an
    authentication method — **API Key** or **Browser sign-in (OAuth)**. If this doesn't run
@@ -207,6 +209,8 @@ Every gated tool call runs a **two-stage PreToolUse chain**:
    can't be proven, it **denies** and stage 2 never runs.
 2. **The scanner** — a native `cx hooks codex-*` subcommand that performs the actual analysis and
    decides whether to allow or block the action.
+
+**Shell file writes are sent back to `apply_patch`.** The scan and the automatic `cx` install/upgrade check run only for `apply_patch`, so a file created through the shell tool (`Set-Content`, `echo ... > f`, a here-doc) would skip both. The existing `Bash`-matcher hook (`hooks/cx_record_login.sh`) therefore denies a shell command that writes a project file with inline content and tells the agent to use `apply_patch`. Other shell commands (build, test, git, `> /dev/null`, temp files) are not blocked. This is a heuristic, not a complete shell parser. Set `CX_ALLOW_SHELL_FILE_WRITES=1` to disable it.
 
 `hooks/hooks.json` wires the following:
 
