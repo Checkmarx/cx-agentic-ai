@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "sh \"${PLUGIN_ROOT}/hooks/cx_record_login.sh\"",
-            "timeout": 10,
+            "timeout": 30,
             "statusMessage": "Noting Checkmarx environment..."
           }
         ]

@@ -4,6 +4,38 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
 
 ---
 
+### Changed in codex-devassist — Unreleased
+
+**Version bumped to 1.0.4.**
+
+#### Added — shell file writes go through `apply_patch`
+
+- The `Bash`-matcher hook (`hooks/cx_record_login.sh`) denies a shell command that writes a project file with
+  inline content, or that carries a well-known secret literal, and tells the agent to use `apply_patch`, where
+  the cx readiness gate and the secret scan run. Heuristic; fails open; `CX_ALLOW_SHELL_FILE_WRITES=1` disables it.
+- When cx is missing, the gate starts the bundled bootstrap in the background (90 s guard against overlap,
+  log in `~/.checkmarx/agent-logs/codex/cx_autoinstall.log`) instead of relying on the agent's sandboxed shell,
+  where Git Bash cannot start on Windows. The bootstrap reports a cx.exe that vanishes right after placement.
+- Telemetry hardening (all plugin copies): nothing read from the state file reaches the worker's command line;
+  failed-login loops are bounded by a constant.
+- Tests: `tests/test_cx_check_shell_write_guard_codex.py`, `tests/test_cx_telemetry_hardening.py`.
+
+#### Added — user-editable onboarding config and scanner switches (port of the Claude / Copilot plugins)
+
+- **User copy:** the bundled `config/cx-onboarding.properties` is copied to
+  `~/.checkmarx/cx-onboarding.properties` on the first gate run, record-login observer run, or
+  `cx_run.sh` call (MCP bridge spawn). Never overwritten; a plugin update only appends newly introduced
+  keys. New `cx_check.py seed-user-config` mode. Owner-only (0600) on POSIX.
+- **URL / tenant precedence:** a valid `cx_base_auth_uri` / `cx_tenant` in the user copy wins over the
+  bundled value, per key.
+- **Scanner switches:** `cx_asca_scanner_enabled`, `cx_sca_scanner_enabled`, `cx_kics_scanner_enabled`,
+  `cx_secret_scanner_enabled` (default on) and an active `cx_severity_threshold=high` ship in the bundle
+  and are honoured by the skills. The Codex gate never reads them.
+- **Secrets skill:** new `cx-devassist-secrets` skill (on-demand `cx scan secrets-realtime` + MCP
+  remediation). The `apply_patch` gate is unchanged: it does not gate every file for secrets.
+- `cx_log.py`: `admin_config` results `seeded_user_copy` / `merged_user_copy`.
+- Tests: `tests/test_cx_check_scanner_switches_codex.py`.
+
 ### Changed in cx-devassist v1.0.5
 
 #### Added — user-editable onboarding config (port of the Copilot plugin's cx-onboarding.properties)
