@@ -469,7 +469,7 @@ def _is_scannable_file(hook_input):
         return True
     # Secrets scan every remaining file. ASCA, KICS and SCA would skip it; secrets would not — so such a
     # file is only worth gating while the secrets scanner is switched on. (Default: on.)
-    return _load_scanner_switches()["cx_secret_scanner_enabled"]
+    return _host_scanner_switches()["cx_secret_scanner_enabled"]
 
 
 def _normalize_path(p):
@@ -1767,6 +1767,20 @@ def _ide_self_healing_disabled(host=None):
     if ide is None or "cx_self_healing_enabled" not in ide:
         return True
     return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
+
+
+def _host_scanner_switches(environ=None):
+    """The scanner switches for the host, as the native `cx hooks claude-*` scan reads them
+    (ast-cli scannerconfig.IDEEnabledFor): in a JetBrains IDE a valid JetBrains state file decides, a key
+    missing there meaning enabled; anywhere else, or with no valid file, _load_scanner_switches. NEVER raises."""
+    try:
+        if _ide_host(environ) in _JETBRAINS_HOSTS:
+            ide = _load_ide_config(_jetbrains_config_path())
+            if ide is not None:
+                return {key: ide.get(key, "").strip().lower() not in _FALSE_VALUES for key in _SCANNER_SWITCH_KEYS}
+    except Exception:
+        pass
+    return _load_scanner_switches()
 
 
 def _is_self_healing_gated_tool(tool):
