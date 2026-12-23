@@ -6,6 +6,23 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
 
 ### Changed in codex-devassist — Unreleased
 
+**Version bumped to 1.0.4.**
+
+#### Added — shell file writes go through `apply_patch`
+
+- The `Bash`-matcher hook (`hooks/cx_record_login.sh`) denies a shell command that writes a project file with
+  inline content, or that carries a well-known secret literal, and tells the agent to use `apply_patch`, where
+  the cx readiness gate and the secret scan run. Heuristic; fails open; `CX_ALLOW_SHELL_FILE_WRITES=1` disables it.
+- When cx is missing, the gate starts the bundled bootstrap in the background (90 s guard against overlap,
+  log in `~/.checkmarx/agent-logs/codex/cx_autoinstall.log`) instead of relying on the agent's sandboxed shell,
+  where Git Bash cannot start on Windows. The bootstrap reports a cx.exe that vanishes right after placement.
+- Telemetry hardening (all plugin copies): nothing read from the state file reaches the worker's command line;
+  failed-login loops are bounded by a constant.
+- Tests: `tests/test_cx_check_shell_write_guard_codex.py`, `tests/test_cx_telemetry_hardening.py`.
+- **VS Code Self-Healing:** the shell-write guard stands down in the Codex VS Code extension while Self-Healing is off,
+  like the `apply_patch` gate. A Stop sweep (`cx_check.py stop-sweep`, via `cx_run.sh hooks codex-stop`) scans new
+  untracked scannable files a shell write left behind and blocks Stop on a finding.
+
 #### Added — user-editable onboarding config and scanner switches (port of the Claude / Copilot plugins)
 
 - **User copy:** the bundled `config/cx-onboarding.properties` is copied to

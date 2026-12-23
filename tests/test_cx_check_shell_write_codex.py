@@ -2,7 +2,7 @@
 
 The apply_patch gate cannot see a shell command that writes the same content, so two best-effort measures cover
 it: `cx_check.py shell-write-guard` (PreToolUse on Bash, reached through cx_record_login.sh) denies a shell write
-whose TARGET is a scannable file, and `cx_check.py stop-sweep` (Stop) scans NEW untracked scannable files and
+that creates a file with inline content (the guard itself lives upstream; here it is tested only for the VS Code stand-down), and `cx_check.py stop-sweep` (Stop) scans NEW untracked scannable files and
 blocks the stop on a finding. Both stand down in VS Code while Self-Healing is off.
 
 Run: python3 tests/test_cx_check_shell_write_codex.py    (stdlib only)
@@ -54,47 +54,6 @@ def bash(command, **extra):
                "session_id": "s1", "cwd": "/w", "tool_use_id": "t1", "turn_id": "u1"}
     payload.update(extra)
     return payload
-
-
-class Targets(unittest.TestCase):
-    def targets(self, command):
-        return cx_check._shell_write_targets(command)
-
-    def test_redirects(self):
-        self.assertEqual(self.targets("echo x > Demo.java"), ["Demo.java"])
-        self.assertEqual(self.targets("cat <<EOF >> src/App.java\nclass A {}\nEOF"), ["src/App.java"])
-        self.assertEqual(self.targets('echo x > "dir with space/Demo.java"'), ["dir with space/Demo.java"])
-
-    def test_noise_is_not_a_target(self):
-        for command in ("javac Demo.java 2>&1", "ls > /dev/null", "dir > NUL", "echo hi > $null", "echo x > $OUT",
-                        "git status", "cat Demo.java | grep Runtime", "npm test 2>&1 | tail -5"):
-            self.assertEqual(self.targets(command), [], command)
-
-    def test_tee(self):
-        self.assertEqual(self.targets("echo x | tee -a Demo.java"), ["Demo.java"])
-
-    def test_powershell_cmdlets(self):
-        self.assertEqual(self.targets('Set-Content -Path Demo.java -Value "class A {}"'), ["Demo.java"])
-        self.assertEqual(self.targets("Set-Content Demo.java 'class A {}'"), ["Demo.java"])
-        self.assertEqual(self.targets("'x' | Out-File -FilePath main.tf -Encoding utf8"), ["main.tf"])
-        self.assertEqual(self.targets("Copy-Item template.java Demo.java"), ["Demo.java"])
-        self.assertEqual(self.targets("New-Item -ItemType File -Path Demo.java"), ["Demo.java"])
-
-    def test_dotnet_and_python_writes(self):
-        self.assertEqual(self.targets("[IO.File]::WriteAllText('Demo.java','class A {}')"), ["Demo.java"])
-        self.assertEqual(self.targets("python -c \"open('Demo.java','w').write('x')\""), ["Demo.java"])
-        self.assertEqual(self.targets("python -c \"from pathlib import Path; Path('Demo.java').write_text('x')\""),
-                         ["Demo.java"])
-        self.assertEqual(self.targets("python -c \"print(open('Demo.java').read())\""), [])
-
-    def test_copy_move_and_sed(self):
-        self.assertEqual(self.targets("cp a.txt Demo.java"), ["Demo.java"])
-        self.assertEqual(self.targets("mv -f old.java New.java"), ["New.java"])
-        self.assertEqual(self.targets("sed -i 's/a/b/' Demo.java"), ["Demo.java"])
-
-    def test_never_raises(self):
-        self.assertEqual(self.targets(None), [])
-        self.assertEqual(self.targets(""), [])
 
 
 class ScannablePath(unittest.TestCase):
@@ -150,7 +109,7 @@ class Guard(_Home):
         self.assertIn("apply_patch", specific["permissionDecisionReason"])
 
     def test_allows_everything_else(self):
-        for command in ("javac Demo.java", "git status", "echo hi > notes.md", "npm test 2>&1 | tail -3",
+        for command in ("javac Demo.java", "git status", "npm test 2>&1 | tail -3",
                         "cat Demo.java > out.log", "ls"):
             self.assertIsNone(self.decision(command), command)
 
@@ -191,7 +150,7 @@ class RecordLoginShell(_Home):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_ordinary_commands_print_nothing(self):
-        for command in ("git status", "echo hi > notes.md", "javac Demo.java 2>&1"):
+        for command in ("git status", "cat Demo.java > out.log", "javac Demo.java 2>&1"):
             self.assertEqual(self.run_sh(command), (0, ""), command)
 
     def test_vscode_off_prints_nothing(self):
