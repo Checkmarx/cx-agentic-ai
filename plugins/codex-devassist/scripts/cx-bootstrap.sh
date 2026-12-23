@@ -513,6 +513,15 @@ main() {
             || die "cx was placed at $resolved but does not run (the copy may be corrupt or locked) — re-run install."
     fi
 
+    # Settle check: endpoint-security tools (EDR/AV) often delete a freshly dropped executable a few
+    # seconds AFTER it ran fine. Re-check shortly after placement so that is reported here, with the
+    # cause, instead of as a "successful" install followed by a mysteriously missing cx.
+    if [[ -n "$resolved" && "$resolved" != "cx" ]]; then
+        sleep "${CX_BOOTSTRAP_SETTLE_SECONDS:-5}"
+        [[ -f "$resolved" ]] \
+            || die "cx was placed at $resolved but has since been DELETED or renamed. Something outside the plugin (endpoint security?) most likely removed it. Re-running install places a fresh copy; if it keeps disappearing, ask IT to allow this path or set CX_BINARY to an approved cx location."
+    fi
+
     log ""
     log "Done. cx is installed at: ${resolved}"
     log "Activation:"

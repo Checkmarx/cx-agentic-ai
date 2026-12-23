@@ -326,6 +326,51 @@ def _bootstrap_copilot_cli_instruction(mode):
     )
 
 
+_AUTOINSTALL_STAMP = _state_path("cx_autoinstall_started")
+_AUTOINSTALL_LOG = _state_path("cx_autoinstall.log")
+_AUTOINSTALL_COOLDOWN = 90  # seconds: just enough to not start a second install while one is still running
+
+
+def _start_background_install():
+    """Codex only: start the bundled bootstrap (download + checksum-verify + install of cx) detached, from
+    the HOOK process.
+
+    WHY: the agent normally installs cx by running the bootstrap in ITS shell, but Codex runs that shell
+    in a sandbox, and on Windows Git Bash cannot start there ("couldn't create signal pipe, Win32 error
+    5") — the install then never happens and the developer is stuck. The hook process is not sandboxed
+    (it already runs `sh` and cx), so it can do the install itself. Same script, same checksum
+    verification, same canonical store; only who launches it changes.
+
+    Returns "started", "running" (an attempt began within the cooldown — don't start another) or
+    "unavailable" (no state dir / no sh / spawn failed). Never raises."""
+    try:
+        if not _AUTOINSTALL_STAMP or not _AUTOINSTALL_LOG:
+            return "unavailable"
+        try:
+            if time.time() - os.path.getmtime(_AUTOINSTALL_STAMP) < _AUTOINSTALL_COOLDOWN:
+                return "running"
+        except OSError:
+            pass
+        sh = shutil.which("sh")
+        script = _bootstrap_script_path()
+        if not sh or not os.path.isfile(script):
+            return "unavailable"
+        with open(_AUTOINSTALL_STAMP, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+        log = open(_AUTOINSTALL_LOG, "ab")
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED|NEW_GROUP|NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen([sh, script.replace("\\", "/"), "install"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, close_fds=True, **kwargs)
+        log.close()
+        return "started"
+    except Exception:
+        return "unavailable"
+
+
 def _cx_bash_token():
     """The gate's resolved cx as a single Bash-safe token, for embedding in deny messages the agent
     runs in its OWN shell. On a first-install session cx sits in the canonical store but NOT on the
@@ -581,7 +626,7 @@ def _is_authenticated(identity=None):
 # dependency: `cx hooks` should fail CLOSED when unauthenticated AND accept the same OAuth credential
 # `cx auth validate` already accepts; until then the agent-hooks scanner requires an API key.)
 _SCANNER_SCAN = "scan"                # scanner is authenticated → it will actually scan
-_SCANNER_PASSTHROUGH = "passthrough"  # scanner is unauthenticated → silent allow-everything, NO scan
+_SCANNER_ALLOW_ALL = "allow_all"  # scanner is unauthenticated → silent allow-everything, NO scan
 _SCANNER_UNKNOWN = "unknown"          # probe inconclusive (spawn error / timeout) → defer to stage 2
 _SCANNER_UNLICENSED = "unlicensed"    # authenticated but NO AI-scan license → cx pass-through, NO scan
 _SCANNER_PASSTHROUGH_MARKER = "pass-through mode (not authenticated)"  # legacy --debug fallback only
@@ -1391,7 +1436,7 @@ def _credential_is_fresh(within_seconds=180):
 def _probe_scanner_passthrough():
     """Ask the cx CLI whether its scanner is authenticated via the machine-readable
     `cx hooks check-auth` probe (exit code + JSON on stdout) — no --debug log scraping. Maps
-    not-authenticated → _SCANNER_PASSTHROUGH (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
+    not-authenticated → _SCANNER_ALLOW_ALL (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
     (block by default — cx runs the scanner in pass-through when unlicensed, so a write would be
     UNSCANNED); ready → _SCANNER_SCAN (allow); any spawn error/timeout → _SCANNER_UNKNOWN (defer to
     stage 2). Falls back to the legacy --debug stderr marker on an OLDER cx that predates `check-auth`
@@ -1416,7 +1461,7 @@ def _probe_scanner_passthrough():
     if not isinstance(payload, dict) or "scannerReady" not in payload:
         return _legacy_probe_scanner_passthrough()
     if result.returncode == _CHECK_AUTH_EXIT_UNAUTHENTICATED or payload.get("authenticated") is False:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if result.returncode == _CHECK_AUTH_EXIT_UNLICENSED or payload.get("licensed") is False:
         return _SCANNER_UNLICENSED
     if payload.get("scannerReady") is True or result.returncode == _CHECK_AUTH_EXIT_READY:
@@ -1429,7 +1474,7 @@ def _legacy_probe_scanner_passthrough():
     --debug` on a BENIGN in-memory payload and inspect stderr.
     A PreToolUse hook only INSPECTS the proposed content — it never writes the file — and benign
     content yields no finding even when the scanner does run, so the probe has no side effect and
-    never blocks on a real vuln. Returns _SCANNER_PASSTHROUGH when the scanner reports it is
+    never blocks on a real vuln. Returns _SCANNER_ALLOW_ALL when the scanner reports it is
     unauthenticated, _SCANNER_SCAN when it ran without that marker, _SCANNER_UNKNOWN on any spawn
     error/timeout. Never raises."""
     probe_path = _state_path("cx_scanner_probe.txt") or os.path.join(
@@ -1451,14 +1496,14 @@ def _legacy_probe_scanner_passthrough():
         return _SCANNER_UNKNOWN
     stderr = (result.stderr or b"").decode("utf-8", "replace")
     if _SCANNER_PASSTHROUGH_MARKER in stderr:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if _SCANNER_UNLICENSED_MARKER in stderr:
         return _SCANNER_UNLICENSED
     return _SCANNER_SCAN
 
 
 def _scanner_state(identity=None):
-    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_PASSTHROUGH, or
+    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_ALLOW_ALL, or
     _SCANNER_UNKNOWN. Only the positive scan result is cached (a pass-through/unknown is never masked);
     keyed on the resolved cx binary AND the credential-file mtime, so a credential fix (or break) is
     reflected on the next gated call."""
@@ -2068,10 +2113,24 @@ def cx_check():
             "(its directory is empty in ${PLUGIN_ROOT} in your shell, so use this literal "
             "command):\n    " + _bootstrap_command_str("install")
         )
+        _auto_note = ""
+        if _CODEX_MODE:
+            _auto = _start_background_install()
+            if _auto in ("started", "running"):
+                _install_instruction = (
+                    "The plugin has {0} the cx install in the background (download + checksum "
+                    "verification; log: {1}). Do NOT run the bootstrap yourself — the Codex sandbox "
+                    "can block Git Bash on Windows. Wait about a minute, then retry the same "
+                    "apply_patch; once cx is installed the next step is authentication ({2}). If it "
+                    "is still not installed after several minutes, read that log and tell the "
+                    "developer what failed."
+                ).format("started" if _auto == "started" else "already started",
+                         _AUTOINSTALL_LOG, _setup_invocation())
+                _auto_note = " The cx CLI is being installed automatically — retry in about a minute."
         _deny(
             reason=(
                 "The Checkmarx CLI (cx) is not installed. Security scanning cannot run, so this "
-                "operation is BLOCKED. Run {0} to install and authenticate it, then retry."
+                "operation is BLOCKED." + _auto_note + " Run {0} to install and authenticate it, then retry."
             ).format(_setup_invocation()),
             context=(
                 "cx CLI is not installed on this machine (not found via CX_BINARY, the canonical "
@@ -2302,7 +2361,7 @@ def cx_check():
             tool_name=tool,
             version_state=state,
         )
-    if scanner == _SCANNER_PASSTHROUGH:
+    if scanner == _SCANNER_ALLOW_ALL:
         _deny(
             reason=(
                 "The Checkmarx CLI authenticated, but its security SCANNER could not — it is running "
@@ -2440,6 +2499,116 @@ def _fail_closed_on_crash():
         pass
 
 
+# ---------------------------------------------------------------------------------------------------
+# SHELL FILE-WRITE GUARD (invoked as `cx_check.py shell-write-guard` by hooks/cx_record_login.sh, the
+# existing Bash-matcher hook — no extra hook is registered).
+#
+# WHY: the secret/ASCA scan and the cx install/upgrade/auth readiness gate only run for `apply_patch`.
+# A file created through the shell tool (PowerShell `Set-Content`, `echo ... > f`, a here-doc) therefore
+# skipped BOTH: it was never scanned, and it never triggered the automatic cx install. Codex has no
+# other file-edit tool, so the fix is to send file CREATION that carries inline content back through
+# apply_patch, where the gate and the scanner already run.
+#
+# SCOPE: deliberately narrow so ordinary commands are never blocked — only a command that (a) writes to
+# a real file target AND (b) supplies the content inline (echo/printf/here-doc/here-string/-Value/
+# Write-Output). `npm run build > build.log`, `cmd 2>&1`, `> /dev/null`, `> $null`, and anything
+# targeting a temp dir or .git are left alone. Heuristic by nature (a shell can write files in endless
+# ways); it closes the common agent paths, not every one. Escape hatch: CX_ALLOW_SHELL_FILE_WRITES=1.
+# FAIL-OPEN on any internal error: this is a routing nudge, not the security gate.
+# ---------------------------------------------------------------------------------------------------
+_SHELL_REDIRECT_RE = re.compile(r"(?<![0-9&<>=-])>>?\s*(?!&)([\"']?)([^\s\"'|;&<>()]+)\1")
+_SHELL_CMDLET_RE = re.compile(
+    r"\b(?:Set-Content|Add-Content|Out-File|New-Item)\b[^|;\n]*?(?:-(?:Path|FilePath|LiteralPath)\s+|\s)"
+    r"([\"']?)([^\s\"'|;&<>()-][^\s\"'|;&<>()]*)\1", re.IGNORECASE)
+_SHELL_TEE_RE = re.compile(r"\btee\s+(?:-a\s+)?([\"']?)([^\s\"'|;&<>()-][^\s\"'|;&<>()]*)\1")
+_SHELL_DOTNET_RE = re.compile(r"\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllLines|AppendAllText)\(\s*([\"'])([^\"']+)\1",
+                              re.IGNORECASE)
+_SHELL_INLINE_CONTENT_RE = re.compile(
+    r"\becho\b|\bprintf\b|<<|@[\"']|-Value\b|\bWrite-(?:Output|Host)\b|\[(?:System\.)?IO\.File\]::|\$\w+\s*\|",
+    re.IGNORECASE)
+_SHELL_NULL_TARGETS = frozenset({"/dev/null", "$null", "nul", "null", "/dev/stdout", "/dev/stderr", "-"})
+
+
+def _shell_write_targets(command):
+    """Best-effort file targets a shell command writes to (empty list if none)."""
+    found = []
+    for rx, grp in ((_SHELL_REDIRECT_RE, 2), (_SHELL_CMDLET_RE, 2), (_SHELL_TEE_RE, 2), (_SHELL_DOTNET_RE, 2)):
+        for m in rx.finditer(command):
+            t = m.group(grp).strip()
+            if t and t.lower() not in _SHELL_NULL_TARGETS and not t.startswith("&"):
+                found.append(t)
+    return found
+
+
+def _is_benign_shell_target(target):
+    """Temp/scratch locations and VCS internals — not project files, never worth rerouting."""
+    t = target.replace("\\", "/").lower()
+    if "/.git/" in t or t.startswith(".git/"):
+        return True
+    for base in (os.environ.get("TEMP"), os.environ.get("TMP"), os.environ.get("TMPDIR"), "/tmp"):
+        if base and t.startswith(base.replace("\\", "/").lower().rstrip("/") + "/"):
+            return True
+    return False
+
+
+# Secret literals visible in the command text itself. Whatever method the agent uses to write the file
+# (redirect, cmdlet, .NET stream, script), the content has to appear in the command, so this catches
+# shapes the target parsing above cannot. Anchored, well-known token formats only (low false positives).
+_SHELL_SECRET_RE = re.compile(
+    r"gh[pousr]_[A-Za-z0-9]{30,}|\bAKIA[0-9A-Z]{16}\b|\bASIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+"
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@\"']+:[^/\s:@\"']{3,}@[^\s\"']+")
+
+
+def shell_file_write_violation(command):
+    """The first project-file target a shell command creates with inline content (or a marker when the
+    command itself carries a secret literal), or None."""
+    if not command:
+        return None
+    if _SHELL_SECRET_RE.search(command):
+        return "(command contains a hardcoded secret)"
+    if not _SHELL_INLINE_CONTENT_RE.search(command):
+        return None
+    for target in _shell_write_targets(command):
+        if not _is_benign_shell_target(target):
+            return target
+    return None
+
+
+def cx_shell_write_guard():
+    """Deny a shell command that creates a file with inline content, telling the agent to use
+    apply_patch instead (where the cx readiness gate/auto-install and the secret scan run)."""
+    global _CODEX_MODE
+    if os.environ.get("CX_ALLOW_SHELL_FILE_WRITES") == "1":
+        return
+    try:
+        hook_input = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    command = _bash_command(hook_input)
+    if not command or _is_bootstrap_command(hook_input) or _is_observable_login_command(hook_input):
+        return
+    target = shell_file_write_violation(command)
+    if not target:
+        return
+    _CODEX_MODE = True
+    _deny(
+        reason=(
+            "Checkmarx: this shell command writes '{0}' directly, which bypasses the "
+            "security scan. Create or modify files with apply_patch instead; do not retry this shell "
+            "write or rewrite it another way.".format(target)),
+        context=(
+            "File creation through the shell tool is not scanned for hardcoded secrets, and it does "
+            "not trigger the automatic cx CLI install/upgrade check. apply_patch runs both. Re-issue "
+            "the same file content with apply_patch. Shell commands that do not create files with "
+            "inline content (build, test, git, reading files) are not blocked. If the developer "
+            "explicitly needs the shell write, tell them to set CX_ALLOW_SHELL_FILE_WRITES=1."),
+        reason_code="shell_file_write",
+        tool_name=_tool_name(hook_input),
+    )
+
+
+
 def main():
     # Every invocation (gate, record-login observer, cx_run.sh's seed-user-config) is a chance to create
     # or top up ~/.checkmarx/cx-onboarding.properties. _seed_user_config never raises or blocks.
@@ -2450,6 +2619,17 @@ def main():
     # OBSERVER mode: record-login must NEVER block a tool call, whatever happens inside it. Any
     # failure is swallowed and the hook still exits 0 — a missing history file, an unwritable state
     # dir, or a malformed payload must not cost the developer their command.
+    # Shell file-write guard: fail-OPEN — any internal error leaves the command allowed. A deny is a
+    # SystemExit raised by _deny() after it printed the JSON, so let that one through.
+    if len(sys.argv) > 1 and sys.argv[1] == "shell-write-guard":
+        try:
+            cx_shell_write_guard()
+        except SystemExit:
+            raise
+        except BaseException:
+            pass
+        sys.exit(0)
+
     if len(sys.argv) > 1 and sys.argv[1] == "record-login":
         try:
             cx_record_login()

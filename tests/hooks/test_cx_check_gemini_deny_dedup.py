@@ -135,7 +135,7 @@ class TestGeminiDenyDedup(unittest.TestCase):
     def test_different_reason_codes_each_show_once(self):
         passthrough, _ = _run_gemini_deny(
             _write(), log_dir=self._tmpdir, authed=True,
-            scanner_state=cx_check._SCANNER_PASSTHROUGH)
+            scanner_state=cx_check._SCANNER_ALLOW_ALL)
         unauth, _ = _run_gemini_deny(
             _write("/proj/other.tf"), log_dir=self._tmpdir, authed=False)
 

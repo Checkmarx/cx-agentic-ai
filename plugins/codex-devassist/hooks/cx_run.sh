@@ -1,19 +1,36 @@
 #!/bin/sh
-# cx_run.sh — resolve the same cx binary as the gate: CX_BINARY -> canonical store -> PATH.
-# Prefer absolute paths so newly installed binaries work before PATH changes take effect.
-# Run transparently except:
-#   - Blocking scan hooks: capture stdout and exit code for audit logging, then relay unchanged.
-#   - mcp bridge: validate version and command support with cx-mcp-guard.sh, log the decision,
-#     then exec or refuse. MCP server startup bypasses hook gates, so this prevents opaque
-#     connection failures during initialization.
-# If cx is unavailable:
-#   - Blocking scan hooks deny (exit 2).
-#   - Advisory lifecycle hooks allow (exit 0).
-#   - All other commands fail (exit 1).
+# cx_run.sh — run the SAME cx the gate validates, resolved by ABSOLUTE path where possible so the
+# stage-2 scanner (and the agent's own cx commands) do NOT depend on PATH. A freshly-installed cx in
+# the canonical store is usable immediately, even before this session's frozen PATH can see it
+# (setx / shell-profile changes only affect FUTURE sessions). Resolution precedence mirrors
+# hooks/cx_check.py _cx_exe():  CX_BINARY (pin) -> canonical store -> PATH.
+# When cx resolves, it is exec'd transparently (stdin/stdout/stderr and exit code preserved) — EXCEPT
+# for two cases:
+#   - The two blocking scan subcommands (…pre-tool-use / …pre-file-write), where stdout and the exit
+#     code are captured (not exec'd) just long enough to record the native scanner's own allow/deny to
+#     checkmarx-devassist.jsonl via cx_log.py, then relayed unchanged. stderr still streams through live.
+#   - `mcp bridge` — this is THE command .mcp.json / config.toml's [mcp_servers.Checkmarx] declares
+#     as the MCP server itself, spawned by the host CLI outside the hook system entirely (no
+#     PreToolUse gate runs first). A resolved cx that is below the minimum version or missing the
+#     `mcp bridge` subcommand must NOT be exec'd blindly: it would die on cobra's "unknown command"
+#     error before/during the JSON-RPC initialize handshake, which the host CLI would surface as a
+#     generic, undiagnosable connection failure. So this
+#     one case is version/capability-checked first (scripts/cx-mcp-guard.sh, the same decision
+#     cx-bootstrap.sh's verify() and cx_check.py's gate already make) and the exact outcome is logged
+#     to checkmarx-devassist.jsonl via cx_log.py — on success as well as denial — before exec'ing or refusing.
+#
+# When cx CANNOT be resolved at all, the fail mode depends on the sub-command so a missing cx is
+# never a silent fail-OPEN on the scan path:
+#   - Blocking PreToolUse scanners (…pre-tool-use / …pre-file-write) -> emit a deny JSON + exit 2
+#     (fail CLOSED, mirroring cx_check.sh's no-Python deny) so the tool call is BLOCKED, unscanned.
+#   - Advisory lifecycle hooks (…stop / …idle / …prompt-submit) -> exit 0 (non-blocking by design;
+#     a fail-closed prompt-submit would deadlock the user before they could even install cx).
+#   - Anything else (mcp bridge, scan, auth, configure, version, …) -> stderr error + exit 1.
 set -u
 
-# Match cx_check.py OS detection and canonical paths: %LOCALAPPDATA% on Windows,
-# ~/.checkmarx/bin on Unix. Keep both resolvers aligned to prevent binary mismatches.
+# OS detection mirrors cx_check.py's `os.name == "nt"`: on Windows the canonical store is under
+# %LOCALAPPDATA%; on Unix it is ~/.checkmarx/bin. Keeping the two adapters OS-consistent avoids the
+# resolution drift where the gate validates one cx but stage-2 runs another (a silent fail-open).
 case "$(uname -s 2>/dev/null)" in
     MINGW* | MSYS* | CYGWIN*) _CX_WINDOWS=1 ;;
     *)                        _CX_WINDOWS=0 ;;
@@ -136,11 +153,6 @@ esac
 # keys are exported. A missing or unreadable file exports nothing; telemetry just lacks those fields.
 # A scan can run before the readiness gate's detached worker writes the file, so the first scan hook
 # writes it itself, with a bounded local version probe.
-case "$0" in
-    */*)  _CXRUN_DIR=${0%/*} ;;
-    *\\*) _CXRUN_DIR=${0%\\*} ;;
-    *)    _CXRUN_DIR=. ;;
-esac
 _CXRUN_HOME="${HOME:-}"
 if [ "$_CX_WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
     _CXRUN_HOME="$USERPROFILE"
