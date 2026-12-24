@@ -1886,9 +1886,169 @@ def _is_bootstrap_command(hook_input):
     return candidate is not None and candidate == expected
 
 
+# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
+# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Codex in VS
+# Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code choice reaches
+# them. Read only when the host is the Codex VS Code extension (_codex_host) - the terminal CLI, IntelliJ and
+# the desktop app never read it, so they stay exactly as they were. In VS Code Self-Healing is OFF BY DEFAULT:
+# an absent, unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that
+# sets cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+_IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
+_IDE_CONFIG_MAX_BYTES = 8192
+_IDE_SCHEMA_VERSION = "1"
+
+# Where a Codex hook runs. Every Codex host runs this plugin from the same ~/.codex/plugins/cache folder, so
+# PLUGIN_ROOT cannot tell them apart; neither can the rollout's "source" (terminal and IntelliJ report
+# "vscode" too) nor TERM_PROGRAM / VSCODE_* (the integrated terminal sets them). Codex's "originator" can:
+#   1. CODEX_INTERNAL_ORIGINATOR_OVERRIDE, set by the VS Code extension on its app-server (hooks inherit it).
+#   2. else the "originator" on the first line of the rollout that the payload's transcript_path names:
+#      "codex_vscode" (VS Code extension), "codex-tui" (terminal), "JetBrains.<product>" (IntelliJ ...).
+# Both are undocumented Codex internals (the docs call the transcript format "not a stable interface") and
+# may change in a release, so anything unrecognised or unreadable is NOT VS Code and keeps scanning as before.
+# Kept in step with hooks/_cx_ide_host.sh (cx_codex_host) and ast-cli's hostenv.CodexHost.
+_CODEX_VSCODE_ORIGINATOR = "codex_vscode"
+_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
+_ROLLOUT_HEAD_BYTES = 65536
+_ORIGINATOR_RE = re.compile(r'"originator"[ ]*:[ ]*"([^"]*)"')
+HOST_VSCODE = "vscode"
+HOST_OTHER = "other"
+
+# --- JetBrains (~/.checkmarx/cx-onboarding-jetbrains.properties) ----------------
+# Plugin-owned config, following the VS Code schema.
+# Detect Codex in:
+#   - Air chat: air-chat launch origin and JetBrains originator.
+#   - Terminal: codex-tui originator, JetBrains terminal marker, and non-VS Code TERM_PROGRAM.
+# Use the hook process environment; managed daemons may share environments across surfaces.
+# Self-Healing is OFF unless valid config enables it. Missing detection signals retain
+# existing scanning behaviour. Keep aligned with hooks/_cx_ide_host.sh and hostenv.CodexHost.
+_JETBRAINS_CONFIG_NAME = "cx-onboarding-jetbrains.properties"
+_JETBRAINS_CHAT_ORIGIN = "air-chat"
+_CODEX_TERMINAL_ORIGINATOR = "codex-tui"
+_JETBRAINS_CHAT_ORIGINATOR_PREFIXES = ("air-plugin", "jetbrains.", "intellij")
+HOST_JETBRAINS_CHAT = "jetbrains-chat"
+HOST_JETBRAINS_TERMINAL = "jetbrains-terminal"
+_JETBRAINS_HOSTS = (HOST_JETBRAINS_CHAT, HOST_JETBRAINS_TERMINAL)
+
+
+def _rollout_originator(transcript_path):
+    """The "originator" on the first line of the rollout at transcript_path, lower-cased, or "" when the path
+    is missing/unreadable or the field is absent. Reads at most _ROLLOUT_HEAD_BYTES (the field comes before
+    the large base instructions). NEVER raises."""
+    try:
+        if not isinstance(transcript_path, str) or not transcript_path.strip():
+            return ""
+        # The path comes from the hook payload: normalise it and read only a regular file, never a
+        # directory, device or pipe a crafted payload could point at.
+        rollout_path = os.path.abspath(os.path.normpath(transcript_path.strip()))
+        if not os.path.isfile(rollout_path):
+            return ""
+        with open(rollout_path, "rb") as f:
+            head = f.read(_ROLLOUT_HEAD_BYTES)
+        first_line = head.split(b"\n", 1)[0].decode("utf-8", "replace")
+        m = _ORIGINATOR_RE.search(first_line)
+        return m.group(1).strip().lower() if m else ""
+    except Exception:
+        return ""
+
+
+def _telemetry_client(hook_input=None):
+    """The cx_telemetry client key: "codex-vscode" inside the Codex VS Code extension (so the analytics
+    event carries the same agent value as the scan events cx hooks sends), else "codex". NEVER raises."""
+    try:
+        return "codex-vscode" if _codex_host(hook_input) == HOST_VSCODE else _TELEMETRY_CLIENT
+    except Exception:
+        return _TELEMETRY_CLIENT
+
+
+def _codex_host(hook_input=None, environ=None):
+    """HOST_VSCODE, HOST_JETBRAINS_CHAT, HOST_JETBRAINS_TERMINAL, HOST_OTHER (a recognised host that is none
+    of those) or "" (unknown). NEVER raises."""
+    try:
+        environ = os.environ if environ is None else environ
+        originator = (environ.get(_ORIGINATOR_ENV) or "").strip().lower()
+        if not originator and isinstance(hook_input, dict):
+            originator = _rollout_originator(hook_input.get("transcript_path"))
+        if originator == _CODEX_VSCODE_ORIGINATOR:
+            return HOST_VSCODE
+        # JetBrains AI chat: the IDE launches Codex itself and tags the process.
+        chat_origin = (environ.get("IJ_MCP_LAUNCH_ORIGIN") or "").strip().lower()
+        if chat_origin == _JETBRAINS_CHAT_ORIGIN or originator.startswith(_JETBRAINS_CHAT_ORIGINATOR_PREFIXES):
+            return HOST_JETBRAINS_CHAT
+        # JetBrains terminal: `codex` run by the user in the IDE's terminal. TERM_PROGRAM=vscode vetoes a VS
+        # Code terminal that inherited TERMINAL_EMULATOR from a JetBrains parent terminal.
+        emulator = (environ.get("TERMINAL_EMULATOR") or "").strip().lower()
+        term_program = (environ.get("TERM_PROGRAM") or "").strip().lower()
+        if originator == _CODEX_TERMINAL_ORIGINATOR and "jetbrains" in emulator and term_program != "vscode":
+            return HOST_JETBRAINS_TERMINAL
+        return HOST_OTHER if originator else ""
+    except Exception:
+        return ""
+
+
+def _ide_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
+
+
+def _jetbrains_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _JETBRAINS_CONFIG_NAME)
+
+
+def _load_ide_config(path=None):
+    """{key: value} from the IDE state file (last occurrence wins, `#` lines skipped, BOM stripped),
+    or None when it is not VALID: missing, unreadable, undecodable, over 8 KB, or carrying a
+    cx_schema_version other than 1. `path` is a test hook. NEVER raises."""
+    try:
+        path = path or _ide_config_path()
+        # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
+        if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
+            return None
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        if raw is None:
+            return None
+        values = {}
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _sep, value = line.partition("=")
+            values[key.strip()] = value.strip()
+        if values.get("cx_schema_version", _IDE_SCHEMA_VERSION) != _IDE_SCHEMA_VERSION:
+            return None
+        return values
+    except Exception:
+        return None
+
+
+def _ide_self_healing_disabled(host=None):
+    """True unless the host's IDE state file is valid AND sets cx_self_healing_enabled to a non-false value.
+    `host` picks the file: a JetBrains host reads the JetBrains file, anything else the VS Code file. A file
+    that is missing, invalid, or has no key means OFF, in every IDE."""
+    ide = _load_ide_config(_jetbrains_config_path() if host in _JETBRAINS_HOSTS else _ide_config_path())
+    if ide is None or "cx_self_healing_enabled" not in ide:
+        return True
+    return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
+
+
+def _is_self_healing_gated_tool(tool):
+    """apply_patch and the Checkmarx MCP tools (mcp__Checkmarx__*): everything this gate guards, which all
+    stand down together when VS Code Self-Healing is off. Another server's MCP tool is never stood down for.
+    NEVER raises."""
+    return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.lower().startswith("mcp__checkmarx__"))
+
+
 def cx_check():
     hook_input = _read_hook_input()
     tool = _tool_name(hook_input)
+
+    # Self-Healing OFF in the hosting IDE (VS Code or JetBrains chat/terminal): allow all
+    # operations, including apply_patch and Checkmarx MCP tools, before any readiness checks.
+    # No sign-in is required; the independent login observer remains unchanged.
+    # Other Codex hosts do not read IDE config. Each IDE reads its own file; missing config
+    # defaults to OFF (see _ide_self_healing_disabled).
+    host = _codex_host(hook_input) if _is_self_healing_gated_tool(tool) else ""
+    if host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host):
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool, host=host)
+        return
 
     # 1. The bootstrap is the ONLY way out of the block — must be checked first.
     if _is_bootstrap_command(hook_input):
@@ -2093,7 +2253,7 @@ def cx_check():
     if not _is_authenticated(identity):
         # The next authenticated pass is a new login → it sends the authentication event.
         _telemetry("note_unauthenticated", _credential_mtime())
-        _telemetry("prepare_login_context", _TELEMETRY_CLIENT, _cx_exe())
+        _telemetry("prepare_login_context", _telemetry_client(hook_input), _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -2229,7 +2389,7 @@ def cx_check():
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
     # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
     # and cheap — one small read and one stat on the steady-state path.
-    _telemetry("on_gate_pass", _TELEMETRY_CLIENT, _cx_exe(),
+    _telemetry("on_gate_pass", _telemetry_client(hook_input), _cx_exe(),
                cred_mtime=_credential_mtime())
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 
