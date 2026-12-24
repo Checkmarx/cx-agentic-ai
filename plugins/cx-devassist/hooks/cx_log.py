@@ -55,6 +55,7 @@ def _enum(allowed):
     return coerce
 
 
+_HOST_ENUM = _enum({"vscode", "jetbrains", "jetbrains-chat", "jetbrains-terminal"})
 _VERSION_STATES = _enum({"ok", "dev", "below", "incapable", "unrunnable", "unknown"})
 
 # Per-event ALLOWLIST. Only these keys are ever written, each through its coercer.
@@ -65,6 +66,11 @@ _EVENTS = {
         "tool_name": _token,
         "version_state": _VERSION_STATES,
         "exit_code": _as_int,
+        "host": _HOST_ENUM,
+    },
+    "host_detection_error": {
+        "host": _HOST_ENUM,
+        "error": _token,
     },
     "bootstrap": {
         "mode": _enum({"install", "upgrade", "unknown"}),
@@ -118,6 +124,16 @@ _EVENTS = {
         "container_engine": _enum({"docker", "podman", "both", "unknown"}),
         "skip_reason": _enum({"engine_not_running", "all_engines_not_running", "engine_not_found", "image_pull_failed",
                                "scan_error", "unknown"}),
+    },
+    "telemetry": {
+        # Dev Assist analytics (hooks/cx_telemetry.py): which detached worker the gate started
+        # ("auth" sends the authentication event, "failures" sends failed logins on their own,
+        # "context" refreshes the versions cx hooks reports), or that a telemetry hook failed
+        # (reason_code is the exception type only). Never carries a command line, version string,
+        # path or any value sent to Checkmarx.
+        "result": _enum({"started", "error"}),
+        "mode": _enum({"auth", "failures", "context"}),
+        "reason_code": _token,
     },
     "mcp_connect": {
         # Every attempt by hooks/cx_run.sh to spawn/respawn `cx mcp bridge` (session start,

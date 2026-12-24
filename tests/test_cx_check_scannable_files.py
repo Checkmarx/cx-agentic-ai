@@ -17,6 +17,7 @@ Dependency-free (stdlib only), like the sibling suites.
 
 import json
 import os
+os.environ.setdefault("CX_TELEMETRY_DISABLE", "1")  # never start a real telemetry worker from a test
 import shutil
 import subprocess
 import sys
@@ -563,6 +564,12 @@ class CxAbsentStageTwo(unittest.TestCase):
         unresolvable, mirroring a machine where it was never installed."""
         env = dict(os.environ, CX_LOG_DISABLE="1")
         env.pop("CX_BINARY", None)
+        # Pin the host to the standalone `claude` CLI: an IDE host variable from the caller's shell would
+        # otherwise select that IDE's Self-Healing file.
+        for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "IJ_MCP_LAUNCH_ORIGIN",
+                    "TERMINAL_EMULATOR", "TERM_PROGRAM"):
+            env.pop(key, None)
+        env["CLAUDE_CODE_ENTRYPOINT"] = "cli"
         self._store = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self._store, True)
         env["LOCALAPPDATA"] = self._store          # Windows canonical store

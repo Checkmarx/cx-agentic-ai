@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+os.environ.setdefault("CX_TELEMETRY_DISABLE", "1")  # never start a real telemetry worker from a test
 import shutil
 import stat
 import subprocess
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
+from unittest import mock
 
 # Source under test: the Copilot CLI plugin (separate from the Gemini extension at repo root).
 # Gemini hook behaviour is covered by tests/test_gemini_cx_check_*.py.
@@ -54,9 +56,13 @@ else:
 # they may have turned off would change gate verdicts). A missing user copy falls back to the bundled
 # file, where every scanner is enabled.
 cx_check._user_config_path = lambda: os.path.join(tempfile.gettempdir(), "cx-no-such-user-config.properties")
-# Same for the VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties): a developer who
-# unticked Self-Healing in VS Code would otherwise turn VS Code-shaped gate tests into an allow.
-cx_check._ide_config_path = lambda: os.path.join(tempfile.gettempdir(), "cx-no-such-ide-config.properties")
+# Same for the VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties). Self-Healing is OFF by
+# default in VS Code (AST-197326), so a missing file would turn VS Code-shaped gate tests into an allow. Pin a
+# valid file that turns Self-Healing ON, so these tests exercise the gate.
+_IDE_ON_FILE = os.path.join(tempfile.gettempdir(), "cx-test-ide-self-healing-on.properties")
+with open(_IDE_ON_FILE, "w", encoding="utf-8") as _f:
+    _f.write("cx_schema_version=1\ncx_self_healing_enabled=true\n")
+cx_check._ide_config_path = lambda: _IDE_ON_FILE
 
 BOOTSTRAP = cx_check._bootstrap_script_path()
 CX_CHECK_SH = os.path.join(_HOOKS_DIR, "cx_check.sh")
@@ -110,6 +116,8 @@ def run(hook_input, *, which="cx", version_state="ok", authed=True,
     e = dict(env) if env is not None else {}
     if "CX_LOG_DIR" not in e:
         e.setdefault("CX_LOG_DISABLE", "1")
+    # Never start the analytics worker from a test (it could send a real event with the user's cx).
+    e.setdefault("CX_TELEMETRY_DISABLE", "1")
     cx_check.os.environ = e
 
     out = io.StringIO()
@@ -327,7 +335,7 @@ class TestScannerPassthrough(unittest.TestCase):
 
     def test_passthrough_denies_visibly_on_write(self):
         decision, code = run(write("Runtime.getRuntime().exec(userInput)"),
-                             authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
         self.assertIn("/cx-cli-setup", LAST_OUTPUT["additionalContext"])
@@ -335,7 +343,7 @@ class TestScannerPassthrough(unittest.TestCase):
 
     def test_passthrough_blocks_bash_too(self):
         decision, code = run(bash("npm test"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
 
@@ -355,26 +363,26 @@ class TestScannerPassthrough(unittest.TestCase):
     def test_unauthenticated_message_takes_precedence(self):
         # If validate itself fails, the unauthenticated deny fires before the scanner probe.
         decision, code = run(bash("npm test"), authed=False,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 2)
 
     def test_auth_recovery_bypasses_passthrough(self):
         # `cx auth login` must still run while the scanner is in pass-through — it's how you fix it.
         decision, code = run(bash("cx auth login"), authed=False,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertIsNone(decision)
         self.assertEqual(code, 0)
 
     def test_configure_apikey_bypasses_passthrough(self):
         decision, code = run(bash("cx configure set --prop-name cx_apikey --prop-value X"),
-                             authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertIsNone(decision)
         self.assertEqual(code, 0)
 
     def test_bootstrap_bypasses_passthrough(self):
         decision, code = run(bash('bash "%s" install' % BOOTSTRAP), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "allow")
         self.assertEqual(code, 0)
 
@@ -385,10 +393,22 @@ class TestRecoveryMessaging(unittest.TestCase):
     reference cx by its RESOLVED path so the recovery command works on a first-install session before
     cx is on PATH."""
 
+    def setUp(self):
+        for name, value in (("_in_vscode", False), ("_confirmed_login_pairs", [])):
+            patcher = mock.patch.object(cx_check, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        capability = mock.patch.object(cx_check.cx_telemetry, "login_sends_auth_telemetry",
+                                       return_value=False)
+        self.login_support = capability.start()
+        self.addCleanup(capability.stop)
+
     def _assert_oauth_apikey_split(self, ctx):
         self.assertIn("auth login", ctx)
         self.assertIn("browser", ctx.lower())
-        self.assertIn("configure set", ctx)
+        self.assertIn("Path A in /cx-cli-setup", ctx)
+        self.assertNotIn("configure set --prop-name cx_apikey", ctx)
+        self.assertIn("--agent=copilot-cli", ctx)
         self.assertIn("developer", ctx.lower())
         # Injection-shaped phrasing must be gone.
         self.assertNotIn("YOURSELF", ctx)
@@ -401,9 +421,21 @@ class TestRecoveryMessaging(unittest.TestCase):
         self._assert_oauth_apikey_split(LAST_OUTPUT["additionalContext"])
 
     def test_scanner_passthrough_message_distinguishes_oauth_from_apikey(self):
-        decision, code = run(write("x"), authed=True, scanner_state=cx_check._SCANNER_PASSTHROUGH)
+        decision, code = run(write("x"), authed=True, scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self._assert_oauth_apikey_split(LAST_OUTPUT["additionalContext"])
+
+    def test_supported_cli_recovery_uses_plain_api_key_login(self):
+        self.login_support.return_value = True
+        decision, _ = run(write("x"), authed=False)
+        self.assertEqual(decision, "deny")
+        context = LAST_OUTPUT["additionalContext"]
+        self.assertIn("auth login --apikey <your-api-key>", context)
+        self.assertNotIn("auth login --apikey <your-api-key> --agent", context)
+        self.assertIn("Path A in /cx-cli-setup", context)
+        self.assertNotIn("configure set --prop-name cx_apikey", context)
+        self.login_support.assert_called_once()
+        self.assertEqual(self.login_support.call_args[1]["timeout"], 3)
 
     def test_recovery_command_uses_resolved_absolute_path_first_session(self):
         # When cx resolves to a canonical absolute path (first-install session, not yet on PATH), the
@@ -476,7 +508,7 @@ class TestScannerProbe(unittest.TestCase):
     def test_marker_means_passthrough(self):
         self._stub_run(lambda *a, **k: _fake_proc(
             stderr=b"2026/.. hooks: running in pass-through mode (not authenticated)\n"))
-        self.assertEqual(cx_check._probe_scanner_passthrough(), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(cx_check._probe_scanner_passthrough(), cx_check._SCANNER_ALLOW_ALL)
 
     def test_no_marker_means_scan(self):
         self._stub_run(lambda *a, **k: _fake_proc(
@@ -543,9 +575,9 @@ class TestScannerCache(unittest.TestCase):
         self.assertEqual(self.calls, 1)  # cred changed → re-probe
 
     def test_passthrough_is_never_cached(self):
-        self._probe(cx_check._SCANNER_PASSTHROUGH)
-        self.assertEqual(cx_check._scanner_state(("/p", 1.0)), cx_check._SCANNER_PASSTHROUGH)
-        self._probe(cx_check._SCANNER_PASSTHROUGH)
+        self._probe(cx_check._SCANNER_ALLOW_ALL)
+        self.assertEqual(cx_check._scanner_state(("/p", 1.0)), cx_check._SCANNER_ALLOW_ALL)
+        self._probe(cx_check._SCANNER_ALLOW_ALL)
         cx_check._scanner_state(("/p", 1.0))
         self.assertEqual(self.calls, 1)  # not cached → re-probed
 
@@ -1483,7 +1515,7 @@ class ScannerProbeCheckAuthTests(unittest.TestCase):
                 stdout=b'{"scannerReady":false,"authenticated":false,"licensed":false,'
                        b'"state":"unauthenticated"}',
                 returncode=2)
-        self.assertEqual(self._probe(stub), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(self._probe(stub), cx_check._SCANNER_ALLOW_ALL)
 
     def test_spawn_error_is_unknown(self):
         def stub(cmd, **kw):
@@ -1498,7 +1530,7 @@ class ScannerProbeCheckAuthTests(unittest.TestCase):
                                   stdout=b"", returncode=1)
             return _fake_proc(
                 stderr=b"hooks: running in pass-through mode (not authenticated)\n", returncode=0)
-        self.assertEqual(self._probe(stub), cx_check._SCANNER_PASSTHROUGH)
+        self.assertEqual(self._probe(stub), cx_check._SCANNER_ALLOW_ALL)
 
     def test_old_cx_falls_back_to_legacy_scan(self):
         def stub(cmd, **kw):
@@ -1701,7 +1733,7 @@ class TestCopilotCLIInputs(unittest.TestCase):
 
     def test_command_gates_scanner_passthrough(self):
         decision, code = run(copilot_command("npm test"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 0)
 
@@ -1729,7 +1761,7 @@ class TestCopilotCLIInputs(unittest.TestCase):
 
     def test_create_gates_scanner_passthrough(self):
         decision, code = run(copilot_create("/src/foo.py"), authed=True,
-                             scanner_state=cx_check._SCANNER_PASSTHROUGH)
+                             scanner_state=cx_check._SCANNER_ALLOW_ALL)
         self.assertEqual(decision, "deny")
         self.assertEqual(code, 0)
 

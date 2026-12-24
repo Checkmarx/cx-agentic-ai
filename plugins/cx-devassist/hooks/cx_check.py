@@ -20,6 +20,16 @@ try:
 except Exception:
     cx_log = None
 
+# Dev Assist analytics telemetry is OPTIONAL in the same way: a missing/broken cx_telemetry never
+# changes a gate decision (see _telemetry below).
+try:
+    import cx_telemetry
+except Exception:
+    cx_telemetry = None
+
+# This plugin's client key for cx_telemetry (agent label "Claude-cli").
+_TELEMETRY_CLIENT = "claude"
+
 
 # Provenance tag prepended to every agent-facing string this gate emits, so the agent (or a reader
 # hardened against prompt injection) can recognize genuine Checkmarx output. NOT an authority claim —
@@ -53,7 +63,7 @@ def _log(event, **fields):
 # is a fast pre-filter: capability is decided by the probe below (_capabilities_present), not by
 # this number. Keep IDENTICAL to scripts/cx-min-version and scripts/cx-bootstrap.sh.
 # (search marker: CX_MIN_VERSION)
-_MIN_VERSION_FALLBACK = (2, 3, 71)
+_MIN_VERSION_FALLBACK = (2, 3, 75)
 
 # The cx executable the GATE invokes for its own probes, resolved by ABSOLUTE path where possible so
 # the gate works the instant cx is installed — even before it is on PATH. A freshly-installed cx in
@@ -149,7 +159,29 @@ def _cx_binary_pin_note(tier):
 # Keep this one attempt bounded and cheap so the grace retry + the scanner probe all fit the
 # cx_check.sh 45s hook budget. Built per call so it honors a CX_BINARY override.
 def _auth_validate_cmd():
-    return [_cx_exe(), "auth", "validate", "--retry", "0", "--timeout", "10s"]
+    # --agent: with the default agent (ASTCLI), `cx auth validate` sends its own authentication
+    # telemetry event, which would count every cached probe as an AST-CLI login. The plugin sends
+    # the real authentication event itself (cx_telemetry).
+    return [_cx_exe(), "auth", "validate", "--retry", "0", "--timeout", "10s",
+            "--agent", _telemetry_agent_label()]
+
+
+def _telemetry_agent_label():
+    label = cx_telemetry.agent_label(_TELEMETRY_CLIENT) if cx_telemetry is not None else ""
+    return label or "Claude-CLI"
+
+
+def _telemetry(fn_name, *args, **kwargs):
+    """Call a cx_telemetry hook with this plugin's state dir. Never raises: telemetry must not change
+    a gate decision (and a crash here would otherwise reach _fail_closed_on_crash)."""
+    if cx_telemetry is None or not _AGENT_LOG_DIR:
+        return
+    try:
+        mode = getattr(cx_telemetry, fn_name)(_AGENT_LOG_DIR, *args, **kwargs)
+        if mode:
+            _log("telemetry", result="started", mode=mode)
+    except Exception as e:
+        _log("telemetry", result="error", reason_code=type(e).__name__)
 
 def _chmod_600(path):
     """Best-effort 0600 on a per-user state file. POSIX only — on Windows the file already
@@ -168,7 +200,7 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _read_capped(path, max_bytes, encoding="utf-8-sig"):
+def _read_capped(path, max_bytes, encoding="utf-8-sig", errors="strict"):
     """The file's text, or None if it is unreadable, undecodable, or larger than max_bytes.
 
     Reads max_bytes + 1 so the length test can distinguish "exactly at the cap" from "over it"; an
@@ -177,7 +209,7 @@ def _read_capped(path, max_bytes, encoding="utf-8-sig"):
     utf-8-sig by default: an admin editing a bundled file with Windows Notepad can prepend a BOM,
     which would otherwise corrupt the first key/line. It is a no-op when there is no BOM."""
     try:
-        with open(path, "r", encoding=encoding) as f:
+        with open(path, "r", encoding=encoding, errors=errors) as f:
             raw = f.read(max_bytes + 1)
     except (OSError, UnicodeDecodeError):
         return None
@@ -437,7 +469,7 @@ def _is_scannable_file(hook_input):
         return True
     # Secrets scan every remaining file. ASCA, KICS and SCA would skip it; secrets would not — so such a
     # file is only worth gating while the secrets scanner is switched on. (Default: on.)
-    return _load_scanner_switches()["cx_secret_scanner_enabled"]
+    return _host_scanner_switches()["cx_secret_scanner_enabled"]
 
 
 def _normalize_path(p):
@@ -789,6 +821,30 @@ _OAUTH_BULLET_LEAD = (
 )
 
 
+_API_KEY_RECOVERY_BULLET = (
+    "- API key (ask this first): follow Path A in /cx-cli-setup to choose the command "
+    "supported by the installed cx. The developer runs it in their own terminal and keeps "
+    "the key out of chat."
+)
+
+
+def _api_key_recovery_bullet():
+    if cx_telemetry is not None and cx_telemetry.login_sends_auth_telemetry(_cx_exe(), timeout=3):
+        args = "auth login --apikey <your-api-key> --agent=" + _telemetry_agent_label().lower()
+        return (
+            "- API key (ask this first): this CLI supports API-key sign-in. Give the developer "
+            "this command to run in their own terminal and keep the key out of chat.\n    "
+            + _cx_recovery_command_str(args)
+        )
+    return _API_KEY_RECOVERY_BULLET
+
+
+def _oauth_recovery_command(base, tenant):
+    args = "auth login --base-auth-uri {0} --tenant {1} --agent={2}".format(
+        base, tenant, _telemetry_agent_label().lower())
+    return _cx_recovery_command_str(args)
+
+
 def _oauth_recovery_bullet(cfg, history=None):
     """The 'Browser sign-in (OAuth)' bullet for an auth-recovery deny context, in precedence order:
 
@@ -806,8 +862,7 @@ def _oauth_recovery_bullet(cfg, history=None):
     base = cfg.get("cx_base_auth_uri")
     tenant = cfg.get("cx_tenant")
     if base and tenant:
-        cmd = _cx_recovery_command_str(
-            "auth login --base-auth-uri {0} --tenant {1}".format(base, tenant))
+        cmd = _oauth_recovery_command(base, tenant)
         return _OAUTH_BULLET_LEAD + (
             "The --base-auth-uri and --tenant "
             "below were PRECONFIGURED (cx-onboarding.properties: the plugin's bundled "
@@ -820,8 +875,7 @@ def _oauth_recovery_bullet(cfg, history=None):
         pairs = "".join(
             "\n    [{0}] {1} @ {2}\n        {3}".format(
                 i + 1, t, b,
-                _cx_recovery_command_str(
-                    "auth login --base-auth-uri {0} --tenant {1}".format(b, t)))
+                _oauth_recovery_command(b, t))
             for i, (b, t) in enumerate(history))
         _log("login_history", action="offered", count=len(history))
         return _OAUTH_BULLET_LEAD + (
@@ -837,7 +891,7 @@ def _oauth_recovery_bullet(cfg, history=None):
             "URL/tenant per the cx-cli-setup skill's oauth.md Question 2 (free-text form) — NEVER "
             "guess or default values that are not listed. Ready-to-run command for each:" + pairs
         )
-    cmd = _cx_recovery_command_str("auth login --base-auth-uri <url> --tenant <tenant>")
+    cmd = _oauth_recovery_command("<url>", "<tenant>")
     return _OAUTH_BULLET_LEAD + (
         "Only AFTER OAuth is chosen, ask for the "
         "URL/tenant — NEVER guess or default the --base-auth-uri or --tenant values (e.g. do not try "
@@ -1264,11 +1318,12 @@ def _auth_probe_with_grace():
 
 def _is_authenticated(identity=None):
     """Return True if cx can reach and authenticate with Checkmarx One. Cached for the SAME resolved
-    cx binary only — a swapped binary (possibly different credentials) re-validates. NOTE: this is the
-    GATE's notion of authenticated; it is NOT sufficient on its own — the native scanner authenticates
-    differently (see _scanner_state)."""
+    cx binary and credential file only — a swapped binary (possibly different credentials), a logout or
+    a new login re-validates. NOTE: this is the GATE's notion of authenticated; it is NOT sufficient on
+    its own — the native scanner authenticates differently (see _scanner_state)."""
     cx, mtime = identity if identity is not None else _binary_identity()
-    return _cached_probe(_AUTH_CACHE_FILE, _AUTH_CACHE_TTL, {"cx": cx, "mtime": mtime},
+    return _cached_probe(_AUTH_CACHE_FILE, _AUTH_CACHE_TTL,
+                         {"cx": cx, "mtime": mtime, "cred": _credential_mtime()},
                          _auth_probe_with_grace, lambda ok: ok is True)
 
 
@@ -1284,7 +1339,7 @@ def _is_authenticated(identity=None):
 # dependency: `cx hooks` should fail CLOSED when unauthenticated AND accept the same OAuth credential
 # `cx auth validate` already accepts; until then the agent-hooks scanner requires an API key.)
 _SCANNER_SCAN = "scan"                # scanner is authenticated → it will actually scan
-_SCANNER_PASSTHROUGH = "passthrough"  # scanner is unauthenticated → silent allow-everything, NO scan
+_SCANNER_ALLOW_ALL = "allow_all"  # scanner is unauthenticated → silent allow-everything, NO scan
 _SCANNER_UNKNOWN = "unknown"          # probe inconclusive (spawn error / timeout) → defer to stage 2
 _SCANNER_UNLICENSED = "unlicensed"    # authenticated but NO AI-scan license → cx pass-through, NO scan
 _SCANNER_PASSTHROUGH_MARKER = "pass-through mode (not authenticated)"  # legacy --debug fallback only
@@ -1310,10 +1365,18 @@ def _credential_mtime():
     invalidates a cached 'will-scan' pass and forces a re-probe. None on any error (then the cache
     keys on binary identity alone)."""
     try:
-        return os.path.getmtime(
+        mtime = os.path.getmtime(
             os.path.join(os.path.expanduser("~"), ".checkmarx", "checkmarxcli.yaml"))
     except OSError:
         return None
+    # Sending the Dev Assist authentication event makes cx rewrite this file (the session id). That
+    # write is not a credential change: cx_telemetry maps its mtime back to the value before it.
+    if cx_telemetry is not None:
+        try:
+            return cx_telemetry.credential_mtime(_AGENT_LOG_DIR, mtime)
+        except Exception as e:
+            _log("telemetry", result="error", reason_code=type(e).__name__)
+    return mtime
 
 
 def _credential_is_fresh(within_seconds=180):
@@ -1333,7 +1396,7 @@ def _credential_is_fresh(within_seconds=180):
 def _probe_scanner_passthrough():
     """Ask the cx CLI whether its scanner is authenticated via the machine-readable
     `cx hooks check-auth` probe (exit code + JSON on stdout) — no --debug log scraping. Maps
-    not-authenticated → _SCANNER_PASSTHROUGH (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
+    not-authenticated → _SCANNER_ALLOW_ALL (block); authenticated-but-unlicensed → _SCANNER_UNLICENSED
     (block by default — cx runs the scanner in pass-through when unlicensed, so a write would be
     UNSCANNED); ready → _SCANNER_SCAN (allow); any spawn error/timeout → _SCANNER_UNKNOWN (defer to
     stage 2). Falls back to the legacy --debug stderr marker on an OLDER cx that predates `check-auth`
@@ -1358,7 +1421,7 @@ def _probe_scanner_passthrough():
     if not isinstance(payload, dict) or "scannerReady" not in payload:
         return _legacy_probe_scanner_passthrough()
     if result.returncode == _CHECK_AUTH_EXIT_UNAUTHENTICATED or payload.get("authenticated") is False:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if result.returncode == _CHECK_AUTH_EXIT_UNLICENSED or payload.get("licensed") is False:
         return _SCANNER_UNLICENSED
     if payload.get("scannerReady") is True or result.returncode == _CHECK_AUTH_EXIT_READY:
@@ -1371,7 +1434,7 @@ def _legacy_probe_scanner_passthrough():
     --debug` on a BENIGN in-memory payload and inspect stderr.
     A PreToolUse hook only INSPECTS the proposed content — it never writes the file — and benign
     content yields no finding even when the scanner does run, so the probe has no side effect and
-    never blocks on a real vuln. Returns _SCANNER_PASSTHROUGH when the scanner reports it is
+    never blocks on a real vuln. Returns _SCANNER_ALLOW_ALL when the scanner reports it is
     unauthenticated, _SCANNER_SCAN when it ran without that marker, _SCANNER_UNKNOWN on any spawn
     error/timeout. Never raises."""
     probe_path = _state_path("cx_scanner_probe.txt") or os.path.join(
@@ -1393,14 +1456,14 @@ def _legacy_probe_scanner_passthrough():
         return _SCANNER_UNKNOWN
     stderr = (result.stderr or b"").decode("utf-8", "replace")
     if _SCANNER_PASSTHROUGH_MARKER in stderr:
-        return _SCANNER_PASSTHROUGH
+        return _SCANNER_ALLOW_ALL
     if _SCANNER_UNLICENSED_MARKER in stderr:
         return _SCANNER_UNLICENSED
     return _SCANNER_SCAN
 
 
 def _scanner_state(identity=None):
-    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_PASSTHROUGH, or
+    """Cached scanner readiness: _SCANNER_SCAN (cached on success), _SCANNER_ALLOW_ALL, or
     _SCANNER_UNKNOWN. Only the positive scan result is cached (a pass-through/unknown is never masked);
     keyed on the resolved cx binary AND the credential-file mtime, so a credential fix (or break) is
     reflected on the next gated call."""
@@ -1568,13 +1631,15 @@ def _is_readonly_command(hook_input, tool):
     return bool(parts) and parts[0] in _READONLY_COMMANDS
 
 
-# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
-# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Claude Code
-# in VS Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code
-# choice reaches them. Read only when the host is VS Code (_in_vscode) — the terminal `claude` CLI never
-# reads it, so the CLI stays exactly as it was. In VS Code Self-Healing is OFF BY DEFAULT: an absent,
-# unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that sets
-# cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+# --- IDE state files (~/.checkmarx/cx-onboarding-ide.properties for VS Code, cx-onboarding-jetbrains.properties
+# for JetBrains) ---------------------------------------------------------------------------------------
+# Each is written ONLY by the Checkmarx plugin for its IDE, from its "Checkmarx Self-Healing" setting. Claude
+# Code in that IDE loads this same plugin and runs these same hooks, so the file is how the user's choice
+# reaches them. Read only for the matching host (_ide_host) — the standalone `claude` CLI never reads either,
+# so the CLI stays exactly as it was. A valid file that sets cx_self_healing_enabled to one of _FALSE_VALUES
+# turns Self-Healing off; any other value turns it on. Self-Healing is OFF BY DEFAULT in every IDE: where the
+# file is missing, invalid or has no key it is off, and only a valid file that sets the key to a value outside
+# _FALSE_VALUES turns it on.
 _IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
 _IDE_CONFIG_MAX_BYTES = 8192
 _IDE_SCHEMA_VERSION = "1"
@@ -1584,13 +1649,19 @@ _FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
 # CLAUDE_PLUGIN_ROOT cannot tell them apart; Claude Code's own environment can. Kept in step with
 # hooks/_cx_ide_host.sh and ast-cli's hostenv.ClaudeHost.
 #
-# CLAUDE_CODE_EXECPATH is NOT used to tell VS Code forks (Cursor, Windsurf, ...) apart from real VS Code:
-# a hook process (PreToolUse, PostToolUse, ...) never receives that variable at all — only the top-level
-# `claude` process does — so requiring it made _in_vscode() always return False from a hook, regardless of
-# which editor the extension actually runs in. The fork side effect this accepts: a user who disables
-# Self-Healing in real VS Code only (never ticking it in a fork) stays off by default in the fork too,
-# since the fork never writes ~/.checkmarx/cx-onboarding-ide.properties itself.
+# CLAUDE_CODE_EXECPATH is NOT used: a hook process (PreToolUse, PostToolUse, ...) never receives that
+# variable, only the top-level `claude` process does. So a VS Code fork (Cursor, Windsurf, ...) that reports
+# CLAUDE_CODE_ENTRYPOINT=claude-vscode is treated as VS Code.
 _CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
+
+
+def _telemetry_client():
+    """The cx_telemetry client key: "claude-vscode" inside the Claude Code VS Code extension (so the
+    analytics event carries the same agent value as the scan events cx hooks sends), else "claude"."""
+    try:
+        return "claude-vscode" if _in_vscode() else _TELEMETRY_CLIENT
+    except Exception:
+        return _TELEMETRY_CLIENT
 
 
 def _in_vscode(environ=None):
@@ -1601,6 +1672,60 @@ def _in_vscode(environ=None):
         return (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower() == _CLAUDE_VSCODE_ENTRYPOINT
     except Exception:
         return False
+
+
+# --- JetBrains (~/.checkmarx/cx-onboarding-jetbrains.properties) ------------------------------------
+# Owned by the Checkmarx plugin for JetBrains IDEs. Two JetBrains surfaces, told apart by what the IDE puts
+# in Claude Code's environment:
+#   * AI chat (Claude Agent over ACP): IJ_MCP_LAUNCH_ORIGIN=air-chat, CLAUDE_CODE_ENTRYPOINT=sdk-*
+#   * integrated terminal running `claude`: TERMINAL_EMULATOR containing JetBrains, CLAUDE_CODE_ENTRYPOINT=cli
+# CLAUDE_CODE_ENTRYPOINT alone is never enough (sdk-* is shared by every SDK host, and `cli` by every
+# terminal). A VS Code terminal started from a JetBrains terminal inherits TERMINAL_EMULATOR, so
+# TERM_PROGRAM=vscode vetoes the terminal rule. When a signal is missing the hook is not in JetBrains.
+# Both surfaces share one file and one rule: Self-Healing is OFF unless the file is valid and turns it on.
+_JETBRAINS_CONFIG_NAME = "cx-onboarding-jetbrains.properties"
+_JETBRAINS_CHAT_ORIGIN = "air-chat"
+_HOST_VSCODE = "vscode"
+_HOST_JETBRAINS_CHAT = "jetbrains-chat"
+_HOST_JETBRAINS_TERMINAL = "jetbrains-terminal"
+_JETBRAINS_HOSTS = (_HOST_JETBRAINS_CHAT, _HOST_JETBRAINS_TERMINAL)
+
+
+def _jetbrains_surface(environ=None):
+    """"chat", "terminal" or None: which JetBrains surface this hook runs in. Values are compared
+    case-insensitively after stripping surrounding whitespace. NEVER raises: an unexpected error is logged
+    and means "not JetBrains"."""
+    try:
+        environ = os.environ if environ is None else environ
+        entry = (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower()
+        origin = (environ.get("IJ_MCP_LAUNCH_ORIGIN") or "").strip().lower()
+        if origin == _JETBRAINS_CHAT_ORIGIN and entry.startswith("sdk"):
+            return "chat"
+        emulator = (environ.get("TERMINAL_EMULATOR") or "").strip().lower()
+        term_program = (environ.get("TERM_PROGRAM") or "").strip().lower()
+        if entry == "cli" and "jetbrains" in emulator and term_program != "vscode":
+            return "terminal"
+        return None
+    except Exception as exc:
+        _log("host_detection_error", host="jetbrains", error=type(exc).__name__)
+        return None
+
+
+def _ide_host(environ=None):
+    """"vscode", "jetbrains-chat", "jetbrains-terminal", or None for everything else (the standalone CLI,
+    other hosts)."""
+    if _in_vscode(environ):
+        return _HOST_VSCODE
+    surface = _jetbrains_surface(environ)
+    if surface == "chat":
+        return _HOST_JETBRAINS_CHAT
+    if surface == "terminal":
+        return _HOST_JETBRAINS_TERMINAL
+    return None
+
+
+def _jetbrains_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _JETBRAINS_CONFIG_NAME)
 
 
 def _ide_config_path():
@@ -1616,11 +1741,12 @@ def _load_ide_config(path=None):
         # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
         if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
             return None
-        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES, errors="replace")
         if raw is None:
             return None
         values = {}
-        for line in raw.splitlines():
+        # Split on newline only (not splitlines): the shell reader is line-based the same way.
+        for line in raw.split(chr(10)):
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -1633,17 +1759,33 @@ def _load_ide_config(path=None):
         return None
 
 
-def _ide_self_healing_disabled():
-    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
-    ide = _load_ide_config()
+def _ide_self_healing_disabled(host=None):
+    """True unless the host's IDE state file is valid AND sets cx_self_healing_enabled to a non-false value.
+    `host` picks the file: a JetBrains host reads the JetBrains file, anything else the VS Code file. A file
+    that is missing, invalid, or has no key means OFF, in every IDE."""
+    ide = _load_ide_config(_jetbrains_config_path() if host in _JETBRAINS_HOSTS else _ide_config_path())
     if ide is None or "cx_self_healing_enabled" not in ide:
         return True
     return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
 
 
+def _host_scanner_switches(environ=None):
+    """The scanner switches for the host, as the native `cx hooks claude-*` scan reads them
+    (ast-cli scannerconfig.IDEEnabledFor): in a JetBrains IDE a valid JetBrains state file decides, a key
+    missing there meaning enabled; anywhere else, or with no valid file, _load_scanner_switches. NEVER raises."""
+    try:
+        if _ide_host(environ) in _JETBRAINS_HOSTS:
+            ide = _load_ide_config(_jetbrains_config_path())
+            if ide is not None:
+                return {key: ide.get(key, "").strip().lower() not in _FALSE_VALUES for key in _SCANNER_SWITCH_KEYS}
+    except Exception:
+        pass
+    return _load_scanner_switches()
+
+
 def _is_self_healing_gated_tool(tool):
     """File-write tools and Checkmarx MCP tools (mcp__*): everything this gate guards, which all stand
-    down together when VS Code Self-Healing is off. NEVER raises."""
+    down together when Self-Healing is off in the hosting IDE. NEVER raises."""
     return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.startswith("mcp__"))
 
 
@@ -1651,13 +1793,14 @@ def cx_check():
     hook_input = _read_hook_input()
     tool = hook_input.get("tool_name")
 
-    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Claude Code VS Code extension this plugin does
-    #    NOTHING — allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers the
-    #    file-write tools AND the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off
-    #    is never asked to sign in. The login observer is not part of Self-Healing and runs as before. The
-    #    terminal `claude` CLI never reads the file. A missing or invalid file means OFF (see above).
-    if _is_self_healing_gated_tool(tool) and _in_vscode() and _ide_self_healing_disabled():
-        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+    # 0. Checkmarx Self-Healing OFF in the IDE hosting Claude Code: this plugin does NOTHING on a file write or
+    #    a Checkmarx MCP call — allow before ANY readiness check (bootstrap, cx, version, auth, licence), so a
+    #    user with Self-Healing off is never asked to sign in. The login observer, the Stop hook and the
+    #    standalone `claude` CLI are not affected. Each IDE reads its own file; the default when the file is
+    #    missing depends on the host (see _ide_self_healing_disabled).
+    host = _ide_host() if _is_self_healing_gated_tool(tool) else None
+    if host is not None and _ide_self_healing_disabled(host):
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool, host=host)
         return
 
     # 1. UNREACHABLE: hooks.json no longer routes Bash to this launcher, and _is_bootstrap_command
@@ -1829,6 +1972,9 @@ def cx_check():
 
     # 6. Authenticated? (the gate's notion: `cx auth validate`, which accepts an OAuth token.)
     if not _is_authenticated(identity):
+        # The next authenticated pass is a new login → it sends the authentication event.
+        _telemetry("note_unauthenticated", _credential_mtime())
+        _telemetry("prepare_login_context", _telemetry_client(), _cx_exe())
         # Fresh-login window: the credential was just written but `cx auth validate` is still returning
         # invalid — a transient backend-propagation lag, NOT a real auth failure. The critical guidance
         # is DON'T re-run `cx auth login`: it revokes the token and reissues a new one, resetting the
@@ -1869,9 +2015,7 @@ def cx_check():
                 "(/cx-cli-setup) for the guided flow. ASK THE DEVELOPER WHICH METHOD FIRST — do not "
                 "assume OAuth and do not ask for a URL/tenant before this choice is made. There are two "
                 "ways to authenticate, and they differ in who runs them:\n"
-                "- API key (ask this first / simplest): the DEVELOPER runs this in their own terminal "
-                "(it is a plaintext secret — do not type an API key yourself):\n    "
-                + _cx_recovery_command_str("configure set --prop-name cx_apikey --prop-value <key>")
+                + _api_key_recovery_bullet()
                 + "\n" + _oauth_recovery_bullet(_load_admin_config())
                 + "\n  It blocks until the developer finishes (~5 min) — run it with a long timeout or "
                 "in the background.\n"
@@ -1944,7 +2088,7 @@ def cx_check():
             tool_name=tool,
             version_state=state,
         )
-    if scanner == _SCANNER_PASSTHROUGH:
+    if scanner == _SCANNER_ALLOW_ALL:
         _deny(
             reason=(
                 "The Checkmarx CLI authenticated, but its security SCANNER could not — it is running "
@@ -1958,9 +2102,7 @@ def cx_check():
                 "allow everything UNSCANNED. Re-authenticate via the cx-cli-setup skill (/cx-cli-setup). "
                 "ASK THE DEVELOPER WHICH METHOD FIRST — do not assume OAuth and do not ask for a "
                 "URL/tenant before this choice is made.\n"
-                "- API key (ask this first / simplest): the DEVELOPER runs this in their own terminal "
-                "(do not type an API key yourself):\n    "
-                + _cx_recovery_command_str("configure set --prop-name cx_apikey --prop-value <key>")
+                + _api_key_recovery_bullet()
                 + "\n" + _oauth_recovery_bullet(_load_admin_config())
                 + "\nOnly `cx auth …` / `cx configure …` commands run until the scanner is authenticated."
             ),
@@ -1970,6 +2112,10 @@ def cx_check():
         )
 
     # cx is installed, recent enough, authenticated, and the scanner WILL actually scan.
+    # Analytics: send the authentication event when due and keep the cx hooks context fresh. Detached
+    # and cheap — one small read and one stat on the steady-state path.
+    _telemetry("on_gate_pass", _telemetry_client(), _cx_exe(),
+               cred_mtime=_credential_mtime())
     _log("gate_decision", decision="pass", reason_code="ok", tool_name=tool, version_state=state)
 
 
@@ -2056,7 +2202,9 @@ def cx_record_login():
     branch (_bash_command is Bash-only); a PowerShell login is simply not recorded."""
     hook_input = _read_hook_input()
     if _is_observable_login_command(hook_input):
-        _record_login_attempt(_bash_command(hook_input))
+        command = _bash_command(hook_input)
+        _record_login_attempt(command)
+        _telemetry("note_login_command", command)
 
 
 def main():

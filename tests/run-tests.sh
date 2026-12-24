@@ -8,6 +8,10 @@
 # printed; otherwise they run with plain Python. Coverage data stays under tests/ (gitignored).
 set -uo pipefail
 
+# Tests drive the real gate. Without this, a passing gate starts the Dev Assist telemetry worker
+# (hooks/cx_telemetry.py), which could send a real authentication event with the developer's cx.
+export CX_TELEMETRY_DISABLE=1
+
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Three plugins are covered: copilot-devassist (the older suites under hooks/ and scripts/),
 # cx-devassist (the Claude gate suites directly under tests/), and the Gemini CLI extension
@@ -61,6 +65,10 @@ fi
 # mechanism (`run(env=…)`, `_with_env`) but five tier tests do not use it.
 unset CX_BINARY CX_GATE_ALL_FILES CX_GATE_ALL_COMMANDS CX_ALLOW_UNLICENSED
 
+# IDE host variables: Claude Code sets them, so a run from a VS Code or JetBrains shell would otherwise
+# make the Claude gate read an IDE state file. Each suite that depends on the host sets them explicitly.
+unset CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH IJ_MCP_LAUNCH_ORIGIN TERMINAL_EMULATOR TERM_PROGRAM
+
 fail=0
 
 # $1 = header label, rest = python argv. One home for the coverage/plain fork so the two wrappers
@@ -99,8 +107,14 @@ run_py_discover "test_cx_check_login_history.py"
 run_py_discover "test_cx_check_admin_config.py"
 run_py_discover "test_cx_check_scanner_switches.py"
 run_py_discover "test_cx_check_scanner_switches_claude.py"
+run_py_discover "test_cx_check_scanner_switches_codex.py"
+run_py_discover "test_cx_check_shell_write_guard_codex.py"
+run_py_discover "test_cx_telemetry_hardening.py"
 run_py_discover "test_cx_check_vscode_self_healing.py"
 run_py_discover "test_cx_check_claude_vscode_self_healing.py"
+run_py_discover "test_cx_check_claude_jetbrains_self_healing.py"
+run_py_discover "test_cx_check_vscode_self_healing_codex.py"
+run_py_discover "test_cx_check_jetbrains_self_healing_codex.py"
 run_py_discover "test_gemini_cx_check_scannable_files.py"
 run_py_discover "test_gemini_cx_check_login_history.py"
 run_sh "$DIR/scripts/test_cx_asset_resolver.sh"

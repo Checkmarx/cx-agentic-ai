@@ -53,18 +53,20 @@ case "$(uname -s 2>/dev/null)" in
     *)                        _CX_WINDOWS=0 ;;
 esac
 
-# VS Code "Checkmarx Self-Healing" unticked → in the Claude Code VS Code extension this plugin does NOTHING
-# on a file write or a Checkmarx MCP call: the native scans exit 0 without running cx (same rules as
-# cx_check.py's _in_vscode / _ide_self_healing_disabled). `hooks claude-pre-file-write` and
-# `hooks claude-pre-tool-use` stand down; the Stop hook and everything else run as before, and the
-# terminal `claude` CLI never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
-# (broken install) leaves Self-Healing ON — the earlier behaviour.
+# "Checkmarx Self-Healing" off in the IDE hosting Claude Code (VS Code, or a JetBrains IDE's AI chat or terminal):
+# the native file-write and MCP scans exit 0 without running cx (same rules as cx_check.py's _ide_host and
+# _ide_self_healing_disabled). `hooks claude-pre-file-write` and `hooks claude-pre-tool-use` stand down; the
+# Stop hook and everything else run as before, and the terminal `claude` CLI outside an IDE never reads the
+# file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper (broken install)
+# leaves Self-Healing ON — the scanning behaviour.
 case "${1:-} ${2:-}" in
     "hooks claude-pre-file-write" | "hooks claude-pre-tool-use")
         if [ -f "$_CXRUN_DIR/_cx_ide_host.sh" ]; then
             # shellcheck source=_cx_ide_host.sh
             . "$_CXRUN_DIR/_cx_ide_host.sh"
-            if cx_in_vscode && cx_ide_self_healing_off; then
+            # VS Code or a JetBrains IDE (chat or terminal): each reads its own file, with its own default when the
+            # file is missing. Neither: the standalone CLI, never gated.
+            if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name"; then
                 cat >/dev/null 2>&1
                 exit 0
             fi
@@ -173,6 +175,39 @@ _cxrun_log() {
     done
     return 0
 }
+
+# Dev Assist analytics context for `cx hooks` (ast-cli adds these to its scan/remediation telemetry).
+# hooks/cx_telemetry.py writes the file in this plugin's state dir — the same dir cx_check.py uses —
+# with values restricted to [A-Za-z0-9._+-]. It is PARSED here, never sourced, and only the three known
+# keys are exported. A missing or unreadable file exports nothing; telemetry just lacks those fields.
+# A scan can run before the readiness gate's detached worker writes the file, so the first scan hook
+# writes it itself, with a bounded local version probe.
+_CXRUN_HOME="${HOME:-}"
+if [ "$_CX_WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
+    _CXRUN_HOME="$USERPROFILE"
+fi
+_CXRUN_STATE_DIR="${CX_LOG_DIR:-$_CXRUN_HOME/.checkmarx/agent-logs/claude}"
+if [ "$_CXRUN_SCAN" = 1 ] && [ -n "$CX_RESOLVED" ] && [ "${CX_TELEMETRY_DISABLE:-}" != 1 ] \
+    && [ ! -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
+    for _cxrun_py in python3 python "py -3"; do
+        command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+        # shellcheck disable=SC2086
+        $_cxrun_py "$_CXRUN_DIR/cx_telemetry.py" hook-context --client claude \
+            --state-dir "$_CXRUN_STATE_DIR" >/dev/null 2>&1 </dev/null && break
+    done
+fi
+if [ -r "$_CXRUN_STATE_DIR/cx_telemetry_context" ]; then
+    while IFS='=' read -r _cxrun_key _cxrun_val; do
+        case "$_cxrun_key" in
+            CX_AGENT_VERSION | CX_PLUGIN_VERSION | CX_PLUGIN_TYPE)
+                case "$_cxrun_val" in
+                    *[!A-Za-z0-9._+-]*) : ;;
+                    *) export "$_cxrun_key=$_cxrun_val" ;;
+                esac
+                ;;
+        esac
+    done < "$_CXRUN_STATE_DIR/cx_telemetry_context"
+fi
 
 if [ -n "$CX_RESOLVED" ]; then
     if [ "$_CXRUN_SCAN" = 1 ]; then

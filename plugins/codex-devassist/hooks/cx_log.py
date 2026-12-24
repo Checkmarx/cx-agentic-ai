@@ -63,6 +63,7 @@ def _enum(allowed):
 
 
 _VERSION_STATES = _enum({"ok", "dev", "below", "incapable", "unrunnable", "unknown"})
+_HOST_ENUM = _enum({"vscode", "jetbrains-chat", "jetbrains-terminal"})
 
 # Per-event ALLOWLIST. Only these keys are ever written, each through its coercer.
 _EVENTS = {
@@ -72,6 +73,7 @@ _EVENTS = {
         "tool_name": _token,
         "version_state": _VERSION_STATES,
         "exit_code": _as_int,
+        "host": _HOST_ENUM,
     },
     # CX_ALLOW_UNLICENSED=1 bypass — distinct from unscanned_override (different env var / policy).
     "unlicensed_override": {
@@ -86,7 +88,7 @@ _EVENTS = {
         # (config/cx-onboarding.properties). NEVER carries the offending VALUE (which an admin -- or a
         # tamperer -- controls); only WHICH known key was accepted/rejected and the outcome, so a bad
         # config leaves an audit trail without echoing its payload into the log.
-        "result": _enum({"loaded", "invalid", "absent"}),
+        "result": _enum({"loaded", "invalid", "absent", "seeded_user_copy", "merged_user_copy"}),
         "key": _enum({"cx_base_auth_uri", "cx_tenant"}),
     },
     "login_history": {
@@ -124,6 +126,16 @@ _EVENTS = {
         "container_engine": _enum({"docker", "podman", "both", "unknown"}),
         "skip_reason": _enum({"engine_not_running", "all_engines_not_running", "engine_not_found", "image_pull_failed",
                                "scan_error", "unknown"}),
+    },
+    "telemetry": {
+        # Dev Assist analytics (hooks/cx_telemetry.py): which detached worker the gate started
+        # ("auth" sends the authentication event, "failures" sends failed logins on their own,
+        # "context" refreshes the versions cx hooks reports), or that a telemetry hook failed
+        # (reason_code is the exception type only). Never carries a command line, version string,
+        # path or any value sent to Checkmarx.
+        "result": _enum({"started", "error"}),
+        "mode": _enum({"auth", "failures", "context"}),
+        "reason_code": _token,
     },
     "mcp_connect": {
         # Every attempt by hooks/cx_run.sh to spawn/respawn `cx mcp bridge` (session start,
