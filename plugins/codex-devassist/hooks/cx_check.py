@@ -2468,13 +2468,9 @@ def cx_record_login():
 # heuristics (Codex documents tool hooks as a guardrail, not an enforcement boundary) and both stand down
 # exactly where the apply_patch gate does: in VS Code or JetBrains with Self-Healing off. Everywhere else they run.
 
-def _is_scannable_path(path):
-    """True when one of the Checkmarx engines scans this path (same table as _is_scannable_file). An unreadable
-    config answers False: these two measures are best effort and must never turn a broken file into a block."""
+def _path_in_table(table, path):
+    """True when path matches a parsed scannable-files table (see _load_scannable_files). NEVER raises."""
     try:
-        table = _load_scannable_files()
-        if table is None:
-            return False
         base = _effective_basename(os.path.basename(path.replace("\\", "/").rstrip("/")).lower())
         if not base:
             return False
@@ -2491,10 +2487,78 @@ def _is_scannable_path(path):
         return False
 
 
+def _is_scannable_path(path):
+    """True when one of the Checkmarx engines scans this path (same table as _is_scannable_file). An unreadable
+    config answers False: these two measures are best effort and must never turn a broken file into a block."""
+    table = _load_scannable_files()
+    return table is not None and _path_in_table(table, path)
+
+
+_ENGINE_SECTION_RE = re.compile(r"^#\s*---\s*(ASCA|KICS|SCA)\b")
+_ENGINE_SWITCH_KEYS = {"ASCA": "cx_asca_scanner_enabled", "KICS": "cx_kics_scanner_enabled",
+                       "SCA": "cx_sca_scanner_enabled"}
+
+
+def _load_scannable_files_by_engine():
+    """config/cx-scannable-files split by its `# --- ASCA|KICS|SCA` section headers into
+    {switch_key: {kind: set}}, or None when it is unreadable. NEVER raises."""
+    try:
+        raw = _read_capped(_scannable_files_path(), _SCANNABLE_FILES_MAX_BYTES)
+        if raw is None:
+            return None
+        tables = {key: {kind: set() for kind in _SCANNABLE_KINDS} for key in _ENGINE_SWITCH_KEYS.values()}
+        current = None
+        for line in raw.splitlines():
+            line = line.strip()
+            section = _ENGINE_SECTION_RE.match(line)
+            if section:
+                current = _ENGINE_SWITCH_KEYS[section.group(1)]
+            elif current and line and not line.startswith("#") and ":" in line:
+                kind, _sep, value = line.partition(":")
+                kind, value = kind.strip().lower(), value.strip().lower()
+                if value and kind in tables[current]:
+                    tables[current][kind].add(value)
+        return tables
+    except Exception:
+        return None
+
+
+def _shell_target_scanned(path, switches):
+    """True when an engine whose switch is on scans this path: ASCA / KICS / SCA by their file tables, the
+    secret engine every file that is not a dependency manifest. An unreadable table answers True (keeps the block)."""
+    by_engine = _load_scannable_files_by_engine()
+    if by_engine is None:
+        return True
+    manifest = False
+    for key, table in by_engine.items():
+        if _path_in_table(table, path):
+            if switches[key]:
+                return True
+            manifest = manifest or key == _ENGINE_SWITCH_KEYS["SCA"]
+    return switches["cx_secret_scanner_enabled"] and not manifest
+
+
+def _jetbrains_scanner_switches(host):
+    """{switch_key: bool} from the JetBrains IDE file when host is a JetBrains host and the file is valid (a missing
+    key = enabled), else None. NEVER raises."""
+    try:
+        if host in _JETBRAINS_HOSTS:
+            ide = _load_ide_config(_jetbrains_config_path())
+            if ide is not None:
+                return {key: ide.get(key, "").strip().lower() not in _FALSE_VALUES for key in _SCANNER_SWITCH_KEYS}
+    except Exception:
+        pass
+    return None
+
+
 def _shell_measures_stand_down(hook_input):
-    """True in VS Code or JetBrains while that IDE's Self-Healing is off: the same rule as the apply_patch gate."""
+    """True in VS Code or JetBrains while that IDE's Self-Healing is off (the same rule as the apply_patch gate),
+    or in JetBrains while every scanner switch is off."""
     host = _codex_host(hook_input)
-    return host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host)
+    if host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host):
+        return True
+    switches = _jetbrains_scanner_switches(host)
+    return switches is not None and not any(switches.values())
 
 
 _SWEEP_MAX_FILES = 5
@@ -2724,18 +2788,21 @@ _SHELL_SECRET_RE = re.compile(
     r"|\b[a-z][a-z0-9+.-]*://[^/\s:@\"']+:[^/\s:@\"']{3,}@[^\s\"']+")
 
 
-def shell_file_write_violation(command):
+def shell_file_write_violation(command, switches=None):
     """The first project-file target a shell command creates with inline content (or a marker when the
-    command itself carries a secret literal), or None."""
+    command itself carries a secret literal), or None. `switches` (JetBrains: the IDE file's scanner switches)
+    limits both to the engines that are on: a secret literal needs the secret scanner, a file needs an engine
+    that scans it."""
     if not command:
         return None
-    if _SHELL_SECRET_RE.search(command):
+    if (switches is None or switches["cx_secret_scanner_enabled"]) and _SHELL_SECRET_RE.search(command):
         return "(command contains a hardcoded secret)"
     if not _SHELL_INLINE_CONTENT_RE.search(command):
         return None
     for target in _shell_write_targets(command):
         if not _is_benign_shell_target(target):
-            return target
+            if switches is None or _shell_target_scanned(target, switches):
+                return target
     return None
 
 
@@ -2754,7 +2821,7 @@ def cx_shell_write_guard():
         return
     if _shell_measures_stand_down(hook_input):
         return
-    target = shell_file_write_violation(command)
+    target = shell_file_write_violation(command, _jetbrains_scanner_switches(_codex_host(hook_input)))
     if not target:
         return
     _CODEX_MODE = True
