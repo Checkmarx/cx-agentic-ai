@@ -53,18 +53,20 @@ case "$(uname -s 2>/dev/null)" in
     *)                        _CX_WINDOWS=0 ;;
 esac
 
-# VS Code "Checkmarx Self-Healing" unticked → in the Claude Code VS Code extension this plugin does NOTHING
-# on a file write or a Checkmarx MCP call: the native scans exit 0 without running cx (same rules as
-# cx_check.py's _in_vscode / _ide_self_healing_disabled). `hooks claude-pre-file-write` and
-# `hooks claude-pre-tool-use` stand down; the Stop hook and everything else run as before, and the
-# terminal `claude` CLI never reads the file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper
-# (broken install) leaves Self-Healing ON — the earlier behaviour.
+# "Checkmarx Self-Healing" off in the IDE hosting Claude Code (VS Code, or a JetBrains IDE's AI chat or terminal):
+# the native file-write and MCP scans exit 0 without running cx (same rules as cx_check.py's _ide_host and
+# _ide_self_healing_disabled). `hooks claude-pre-file-write` and `hooks claude-pre-tool-use` stand down; the
+# Stop hook and everything else run as before, and the terminal `claude` CLI outside an IDE never reads the
+# file. stdin is drained so Claude Code's write to the pipe cannot fail. A missing helper (broken install)
+# leaves Self-Healing ON — the scanning behaviour.
 case "${1:-} ${2:-}" in
     "hooks claude-pre-file-write" | "hooks claude-pre-tool-use")
         if [ -f "$_CXRUN_DIR/_cx_ide_host.sh" ]; then
             # shellcheck source=_cx_ide_host.sh
             . "$_CXRUN_DIR/_cx_ide_host.sh"
-            if cx_in_vscode && cx_ide_self_healing_off; then
+            # VS Code or a JetBrains IDE (chat or terminal): each reads its own file, with its own default when the
+            # file is missing. Neither: the standalone CLI, never gated.
+            if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name"; then
                 cat >/dev/null 2>&1
                 exit 0
             fi

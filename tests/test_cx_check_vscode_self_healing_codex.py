@@ -179,15 +179,14 @@ class HostDetection(_Home):
         self.assertEqual(cx_check._codex_host({}, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": " Codex_VSCode "}), "vscode")
 
     def test_other_originator_env_is_not_vscode(self):
-        for value in ("codex_exec", _TERMINAL, _INTELLIJ):
+        for value in ("codex_exec", _TERMINAL):
             self.assertEqual(cx_check._codex_host({}, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": value}), "other", value)
 
     def test_rollout_originator_vscode(self):
         self.assertEqual(cx_check._codex_host(self.patch(_VSCODE), {}), "vscode")
 
-    def test_rollout_originator_terminal_and_intellij_are_not_vscode(self):
+    def test_rollout_originator_terminal_is_not_vscode(self):
         self.assertEqual(cx_check._codex_host(self.patch(_TERMINAL), {}), "other")
-        self.assertEqual(cx_check._codex_host(self.patch(_INTELLIJ), {}), "other")
 
     def test_telemetry_client_follows_the_host(self):
         # The analytics event must carry the same agent value (Codex-VSCode) as the scans cx hooks sends.
@@ -200,7 +199,6 @@ class HostDetection(_Home):
     def test_rollout_source_is_not_a_signal(self):
         # The terminal and IntelliJ both report source=vscode; only the originator may decide.
         self.assertEqual(cx_check._codex_host(self.patch(_TERMINAL, source="vscode"), {}), "other")
-        self.assertEqual(cx_check._codex_host(self.patch(_INTELLIJ, source="vscode"), {}), "other")
 
     def test_env_wins_over_the_rollout(self):
         self.assertEqual(cx_check._codex_host(self.patch(_VSCODE), {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "codex_exec"}), "other")
@@ -325,7 +323,7 @@ class SelfHealingOff(_Home):
 
     def test_off_does_not_affect_other_hosts(self):
         self.write_ide(_IDE_OFF)
-        for originator in (_TERMINAL, _INTELLIJ, "codex_exec"):
+        for originator in (_TERMINAL, "codex_exec"):
             raw, parsed, _code = self.gate(self.patch(originator))
             self.assertTrue(raw, originator)
             self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny", originator)
@@ -515,7 +513,7 @@ class CxRunSh(_ShellHome):
 
     def test_off_other_hosts_still_run_cx_with_stdin_replayed(self):
         self.write_ide(_IDE_OFF)
-        for originator in (_TERMINAL, _INTELLIJ):
+        for originator in (_TERMINAL,):
             _remove(self.mark)
             payload = self.payload(originator)
             code, _out = self.run_cx("codex-pre-file-write", payload)

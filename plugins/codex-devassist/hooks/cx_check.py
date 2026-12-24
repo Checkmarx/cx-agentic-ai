@@ -1913,6 +1913,22 @@ _ORIGINATOR_RE = re.compile(r'"originator"[ ]*:[ ]*"([^"]*)"')
 HOST_VSCODE = "vscode"
 HOST_OTHER = "other"
 
+# --- JetBrains (~/.checkmarx/cx-onboarding-jetbrains.properties) ----------------
+# Plugin-owned config, following the VS Code schema.
+# Detect Codex in:
+#   - Air chat: air-chat launch origin and JetBrains originator.
+#   - Terminal: codex-tui originator, JetBrains terminal marker, and non-VS Code TERM_PROGRAM.
+# Use the hook process environment; managed daemons may share environments across surfaces.
+# Self-Healing is OFF unless valid config enables it. Missing detection signals retain
+# existing scanning behaviour. Keep aligned with hooks/_cx_ide_host.sh and hostenv.CodexHost.
+_JETBRAINS_CONFIG_NAME = "cx-onboarding-jetbrains.properties"
+_JETBRAINS_CHAT_ORIGIN = "air-chat"
+_CODEX_TERMINAL_ORIGINATOR = "codex-tui"
+_JETBRAINS_CHAT_ORIGINATOR_PREFIXES = ("air-plugin", "jetbrains.", "intellij")
+HOST_JETBRAINS_CHAT = "jetbrains-chat"
+HOST_JETBRAINS_TERMINAL = "jetbrains-terminal"
+_JETBRAINS_HOSTS = (HOST_JETBRAINS_CHAT, HOST_JETBRAINS_TERMINAL)
+
 
 def _rollout_originator(transcript_path):
     """The "originator" on the first line of the rollout at transcript_path, lower-cased, or "" when the path
@@ -1945,21 +1961,36 @@ def _telemetry_client(hook_input=None):
 
 
 def _codex_host(hook_input=None, environ=None):
-    """HOST_VSCODE, HOST_OTHER (a recognised non-VS Code host) or "" (unknown). NEVER raises."""
+    """HOST_VSCODE, HOST_JETBRAINS_CHAT, HOST_JETBRAINS_TERMINAL, HOST_OTHER (a recognised host that is none
+    of those) or "" (unknown). NEVER raises."""
     try:
         environ = os.environ if environ is None else environ
         originator = (environ.get(_ORIGINATOR_ENV) or "").strip().lower()
         if not originator and isinstance(hook_input, dict):
             originator = _rollout_originator(hook_input.get("transcript_path"))
-        if not originator:
-            return ""
-        return HOST_VSCODE if originator == _CODEX_VSCODE_ORIGINATOR else HOST_OTHER
+        if originator == _CODEX_VSCODE_ORIGINATOR:
+            return HOST_VSCODE
+        # JetBrains AI chat: the IDE launches Codex itself and tags the process.
+        chat_origin = (environ.get("IJ_MCP_LAUNCH_ORIGIN") or "").strip().lower()
+        if chat_origin == _JETBRAINS_CHAT_ORIGIN or originator.startswith(_JETBRAINS_CHAT_ORIGINATOR_PREFIXES):
+            return HOST_JETBRAINS_CHAT
+        # JetBrains terminal: `codex` run by the user in the IDE's terminal. TERM_PROGRAM=vscode vetoes a VS
+        # Code terminal that inherited TERMINAL_EMULATOR from a JetBrains parent terminal.
+        emulator = (environ.get("TERMINAL_EMULATOR") or "").strip().lower()
+        term_program = (environ.get("TERM_PROGRAM") or "").strip().lower()
+        if originator == _CODEX_TERMINAL_ORIGINATOR and "jetbrains" in emulator and term_program != "vscode":
+            return HOST_JETBRAINS_TERMINAL
+        return HOST_OTHER if originator else ""
     except Exception:
         return ""
 
 
 def _ide_config_path():
     return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
+
+
+def _jetbrains_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _JETBRAINS_CONFIG_NAME)
 
 
 def _load_ide_config(path=None):
@@ -1988,9 +2019,11 @@ def _load_ide_config(path=None):
         return None
 
 
-def _ide_self_healing_disabled():
-    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
-    ide = _load_ide_config()
+def _ide_self_healing_disabled(host=None):
+    """True unless the host's IDE state file is valid AND sets cx_self_healing_enabled to a non-false value.
+    `host` picks the file: a JetBrains host reads the JetBrains file, anything else the VS Code file. A file
+    that is missing, invalid, or has no key means OFF, in every IDE."""
+    ide = _load_ide_config(_jetbrains_config_path() if host in _JETBRAINS_HOSTS else _ide_config_path())
     if ide is None or "cx_self_healing_enabled" not in ide:
         return True
     return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
@@ -2007,13 +2040,14 @@ def cx_check():
     hook_input = _read_hook_input()
     tool = _tool_name(hook_input)
 
-    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Codex VS Code extension this plugin does NOTHING -
-    #    allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers apply_patch AND
-    #    the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off is never asked to sign
-    #    in. The login observer is not part of Self-Healing and runs as before. Every other Codex host never
-    #    reads the file. A missing or invalid file means OFF (see above).
-    if _is_self_healing_gated_tool(tool) and _codex_host(hook_input) == HOST_VSCODE and _ide_self_healing_disabled():
-        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+    # Self-Healing OFF in the hosting IDE (VS Code or JetBrains chat/terminal): allow all
+    # operations, including apply_patch and Checkmarx MCP tools, before any readiness checks.
+    # No sign-in is required; the independent login observer remains unchanged.
+    # Other Codex hosts do not read IDE config. Each IDE reads its own file; missing config
+    # defaults to OFF (see _ide_self_healing_disabled).
+    host = _codex_host(hook_input) if _is_self_healing_gated_tool(tool) else ""
+    if host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host):
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool, host=host)
         return
 
     # 1. The bootstrap is the ONLY way out of the block — must be checked first.
@@ -2432,7 +2466,7 @@ def cx_record_login():
 # cx_run.sh) is the safety net: it scans the NEW untracked files a shell write could have left behind, through
 # the same `cx hooks codex-pre-file-write` scan, and makes the model fix any finding before it stops. Both are
 # heuristics (Codex documents tool hooks as a guardrail, not an enforcement boundary) and both stand down
-# exactly where the apply_patch gate does: in VS Code with Self-Healing off. Everywhere else they run.
+# exactly where the apply_patch gate does: in VS Code or JetBrains with Self-Healing off. Everywhere else they run.
 
 def _is_scannable_path(path):
     """True when one of the Checkmarx engines scans this path (same table as _is_scannable_file). An unreadable
@@ -2458,8 +2492,9 @@ def _is_scannable_path(path):
 
 
 def _shell_measures_stand_down(hook_input):
-    """True in the Codex VS Code extension while Self-Healing is off: the same rule as the apply_patch gate."""
-    return _codex_host(hook_input) == HOST_VSCODE and _ide_self_healing_disabled()
+    """True in VS Code or JetBrains while that IDE's Self-Healing is off: the same rule as the apply_patch gate."""
+    host = _codex_host(hook_input)
+    return host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host)
 
 
 _SWEEP_MAX_FILES = 5

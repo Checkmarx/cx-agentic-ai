@@ -110,14 +110,12 @@ if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
     done
 fi
 
-# VS Code "Checkmarx Self-Healing" unticked -> in the Codex VS Code extension this plugin does NOTHING on a
-# file write or a Checkmarx MCP call: `hooks codex-pre-file-write` and `hooks codex-pre-tool-use` exit 0
-# without running cx (same rules as cx_check.py's _codex_host / _ide_self_healing_disabled). The Stop hook
-# and everything else run as before, and every other Codex host (terminal, IntelliJ, desktop app, an
-# unrecognised one) never reads the IDE file. The hook payload is read here ONCE (it carries
-# transcript_path, which names the host); later stages replay it instead of reading stdin again. The host is
-# also handed to cx in CX_CODEX_HOST so its own checks agree with this one; an unknown host clears it. A
-# missing helper (broken install) leaves Self-Healing ON, the earlier behaviour.
+# When Self-Healing is OFF in VS Code or JetBrains, pre-file-write and pre-tool-use
+# hooks allow operations without invoking cx. Missing IDE config defaults to OFF.
+# Other Codex hosts never read IDE config; Stop and other hooks remain unchanged.
+# Read the payload once and replay it downstream; pass the detected host via
+# CX_CODEX_HOST, clearing it when unknown. A missing helper preserves prior behaviour
+# (Self-Healing remains enabled).
 _CXRUN_HAVE_INPUT=0
 _CXRUN_INPUT=""
 case "${1:-} ${2:-}" in
@@ -134,7 +132,7 @@ case "${1:-} ${2:-}" in
                 CX_CODEX_HOST=$_CXRUN_HOST
                 export CX_CODEX_HOST
             fi
-            if [ "$_CXRUN_HOST" = vscode ] && cx_ide_self_healing_off; then
+            if cx_codex_host_file "$_CXRUN_HOST" && cx_ide_self_healing_off "$_cxide_name"; then
                 exit 0
             fi
         fi
@@ -145,7 +143,7 @@ esac
 # write could have created (cx_check.py `stop-sweep`, same scan as apply_patch) and, on a finding, answer the Stop
 # hook with a `block` decision so the model fixes the file with apply_patch. Best effort and fail open: any problem
 # prints nothing and the normal `cx hooks codex-stop` runs. Like the apply_patch gate it stands down in VS Code
-# while Self-Healing is off. The payload is read once here and replayed to cx below.
+# or JetBrains while Self-Healing is off. The payload is read once here and replayed to cx below.
 case "${1:-} ${2:-}" in
     "hooks codex-stop")
         _CXRUN_INPUT=$(cat)

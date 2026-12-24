@@ -200,7 +200,7 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _read_capped(path, max_bytes, encoding="utf-8-sig"):
+def _read_capped(path, max_bytes, encoding="utf-8-sig", errors="strict"):
     """The file's text, or None if it is unreadable, undecodable, or larger than max_bytes.
 
     Reads max_bytes + 1 so the length test can distinguish "exactly at the cap" from "over it"; an
@@ -209,7 +209,7 @@ def _read_capped(path, max_bytes, encoding="utf-8-sig"):
     utf-8-sig by default: an admin editing a bundled file with Windows Notepad can prepend a BOM,
     which would otherwise corrupt the first key/line. It is a no-op when there is no BOM."""
     try:
-        with open(path, "r", encoding=encoding) as f:
+        with open(path, "r", encoding=encoding, errors=errors) as f:
             raw = f.read(max_bytes + 1)
     except (OSError, UnicodeDecodeError):
         return None
@@ -469,7 +469,7 @@ def _is_scannable_file(hook_input):
         return True
     # Secrets scan every remaining file. ASCA, KICS and SCA would skip it; secrets would not — so such a
     # file is only worth gating while the secrets scanner is switched on. (Default: on.)
-    return _load_scanner_switches()["cx_secret_scanner_enabled"]
+    return _host_scanner_switches()["cx_secret_scanner_enabled"]
 
 
 def _normalize_path(p):
@@ -1631,13 +1631,15 @@ def _is_readonly_command(hook_input, tool):
     return bool(parts) and parts[0] in _READONLY_COMMANDS
 
 
-# --- VS Code IDE state file (~/.checkmarx/cx-onboarding-ide.properties) ----------------------------
-# Written ONLY by the Checkmarx VS Code extension, from its "Checkmarx Self-Healing" setting. Claude Code
-# in VS Code loads this same plugin and runs these same hooks, so the file is how the user's VS Code
-# choice reaches them. Read only when the host is VS Code (_in_vscode) — the terminal `claude` CLI never
-# reads it, so the CLI stays exactly as it was. In VS Code Self-Healing is OFF BY DEFAULT: an absent,
-# unreadable, oversized or unknown-schema file or a missing key mean OFF; only a valid file that sets
-# cx_self_healing_enabled to a value outside _FALSE_VALUES turns it on.
+# --- IDE state files (~/.checkmarx/cx-onboarding-ide.properties for VS Code, cx-onboarding-jetbrains.properties
+# for JetBrains) ---------------------------------------------------------------------------------------
+# Each is written ONLY by the Checkmarx plugin for its IDE, from its "Checkmarx Self-Healing" setting. Claude
+# Code in that IDE loads this same plugin and runs these same hooks, so the file is how the user's choice
+# reaches them. Read only for the matching host (_ide_host) — the standalone `claude` CLI never reads either,
+# so the CLI stays exactly as it was. A valid file that sets cx_self_healing_enabled to one of _FALSE_VALUES
+# turns Self-Healing off; any other value turns it on. Self-Healing is OFF BY DEFAULT in every IDE: where the
+# file is missing, invalid or has no key it is off, and only a valid file that sets the key to a value outside
+# _FALSE_VALUES turns it on.
 _IDE_CONFIG_NAME = "cx-onboarding-ide.properties"
 _IDE_CONFIG_MAX_BYTES = 8192
 _IDE_SCHEMA_VERSION = "1"
@@ -1647,12 +1649,9 @@ _FALSE_VALUES = frozenset({"false", "0", "no", "off", "disabled"})
 # CLAUDE_PLUGIN_ROOT cannot tell them apart; Claude Code's own environment can. Kept in step with
 # hooks/_cx_ide_host.sh and ast-cli's hostenv.ClaudeHost.
 #
-# CLAUDE_CODE_EXECPATH is NOT used to tell VS Code forks (Cursor, Windsurf, ...) apart from real VS Code:
-# a hook process (PreToolUse, PostToolUse, ...) never receives that variable at all — only the top-level
-# `claude` process does — so requiring it made _in_vscode() always return False from a hook, regardless of
-# which editor the extension actually runs in. The fork side effect this accepts: a user who disables
-# Self-Healing in real VS Code only (never ticking it in a fork) stays off by default in the fork too,
-# since the fork never writes ~/.checkmarx/cx-onboarding-ide.properties itself.
+# CLAUDE_CODE_EXECPATH is NOT used: a hook process (PreToolUse, PostToolUse, ...) never receives that
+# variable, only the top-level `claude` process does. So a VS Code fork (Cursor, Windsurf, ...) that reports
+# CLAUDE_CODE_ENTRYPOINT=claude-vscode is treated as VS Code.
 _CLAUDE_VSCODE_ENTRYPOINT = "claude-vscode"
 
 
@@ -1675,6 +1674,60 @@ def _in_vscode(environ=None):
         return False
 
 
+# --- JetBrains (~/.checkmarx/cx-onboarding-jetbrains.properties) ------------------------------------
+# Owned by the Checkmarx plugin for JetBrains IDEs. Two JetBrains surfaces, told apart by what the IDE puts
+# in Claude Code's environment:
+#   * AI chat (Claude Agent over ACP): IJ_MCP_LAUNCH_ORIGIN=air-chat, CLAUDE_CODE_ENTRYPOINT=sdk-*
+#   * integrated terminal running `claude`: TERMINAL_EMULATOR containing JetBrains, CLAUDE_CODE_ENTRYPOINT=cli
+# CLAUDE_CODE_ENTRYPOINT alone is never enough (sdk-* is shared by every SDK host, and `cli` by every
+# terminal). A VS Code terminal started from a JetBrains terminal inherits TERMINAL_EMULATOR, so
+# TERM_PROGRAM=vscode vetoes the terminal rule. When a signal is missing the hook is not in JetBrains.
+# Both surfaces share one file and one rule: Self-Healing is OFF unless the file is valid and turns it on.
+_JETBRAINS_CONFIG_NAME = "cx-onboarding-jetbrains.properties"
+_JETBRAINS_CHAT_ORIGIN = "air-chat"
+_HOST_VSCODE = "vscode"
+_HOST_JETBRAINS_CHAT = "jetbrains-chat"
+_HOST_JETBRAINS_TERMINAL = "jetbrains-terminal"
+_JETBRAINS_HOSTS = (_HOST_JETBRAINS_CHAT, _HOST_JETBRAINS_TERMINAL)
+
+
+def _jetbrains_surface(environ=None):
+    """"chat", "terminal" or None: which JetBrains surface this hook runs in. Values are compared
+    case-insensitively after stripping surrounding whitespace. NEVER raises: an unexpected error is logged
+    and means "not JetBrains"."""
+    try:
+        environ = os.environ if environ is None else environ
+        entry = (environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower()
+        origin = (environ.get("IJ_MCP_LAUNCH_ORIGIN") or "").strip().lower()
+        if origin == _JETBRAINS_CHAT_ORIGIN and entry.startswith("sdk"):
+            return "chat"
+        emulator = (environ.get("TERMINAL_EMULATOR") or "").strip().lower()
+        term_program = (environ.get("TERM_PROGRAM") or "").strip().lower()
+        if entry == "cli" and "jetbrains" in emulator and term_program != "vscode":
+            return "terminal"
+        return None
+    except Exception as exc:
+        _log("host_detection_error", host="jetbrains", error=type(exc).__name__)
+        return None
+
+
+def _ide_host(environ=None):
+    """"vscode", "jetbrains-chat", "jetbrains-terminal", or None for everything else (the standalone CLI,
+    other hosts)."""
+    if _in_vscode(environ):
+        return _HOST_VSCODE
+    surface = _jetbrains_surface(environ)
+    if surface == "chat":
+        return _HOST_JETBRAINS_CHAT
+    if surface == "terminal":
+        return _HOST_JETBRAINS_TERMINAL
+    return None
+
+
+def _jetbrains_config_path():
+    return os.path.join(os.path.expanduser("~"), ".checkmarx", _JETBRAINS_CONFIG_NAME)
+
+
 def _ide_config_path():
     return os.path.join(os.path.expanduser("~"), ".checkmarx", _IDE_CONFIG_NAME)
 
@@ -1688,11 +1741,12 @@ def _load_ide_config(path=None):
         # The cap is in BYTES (as the shell reader's `wc -c` measures it); _read_capped counts chars.
         if os.path.getsize(path) > _IDE_CONFIG_MAX_BYTES:
             return None
-        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES)
+        raw = _read_capped(path, _IDE_CONFIG_MAX_BYTES, errors="replace")
         if raw is None:
             return None
         values = {}
-        for line in raw.splitlines():
+        # Split on newline only (not splitlines): the shell reader is line-based the same way.
+        for line in raw.split(chr(10)):
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -1705,17 +1759,33 @@ def _load_ide_config(path=None):
         return None
 
 
-def _ide_self_healing_disabled():
-    """True unless the IDE state file is valid AND sets cx_self_healing_enabled to a non-false value."""
-    ide = _load_ide_config()
+def _ide_self_healing_disabled(host=None):
+    """True unless the host's IDE state file is valid AND sets cx_self_healing_enabled to a non-false value.
+    `host` picks the file: a JetBrains host reads the JetBrains file, anything else the VS Code file. A file
+    that is missing, invalid, or has no key means OFF, in every IDE."""
+    ide = _load_ide_config(_jetbrains_config_path() if host in _JETBRAINS_HOSTS else _ide_config_path())
     if ide is None or "cx_self_healing_enabled" not in ide:
         return True
     return ide["cx_self_healing_enabled"].strip().lower() in _FALSE_VALUES
 
 
+def _host_scanner_switches(environ=None):
+    """The scanner switches for the host, as the native `cx hooks claude-*` scan reads them
+    (ast-cli scannerconfig.IDEEnabledFor): in a JetBrains IDE a valid JetBrains state file decides, a key
+    missing there meaning enabled; anywhere else, or with no valid file, _load_scanner_switches. NEVER raises."""
+    try:
+        if _ide_host(environ) in _JETBRAINS_HOSTS:
+            ide = _load_ide_config(_jetbrains_config_path())
+            if ide is not None:
+                return {key: ide.get(key, "").strip().lower() not in _FALSE_VALUES for key in _SCANNER_SWITCH_KEYS}
+    except Exception:
+        pass
+    return _load_scanner_switches()
+
+
 def _is_self_healing_gated_tool(tool):
     """File-write tools and Checkmarx MCP tools (mcp__*): everything this gate guards, which all stand
-    down together when VS Code Self-Healing is off. NEVER raises."""
+    down together when Self-Healing is off in the hosting IDE. NEVER raises."""
     return tool in _FILE_WRITE_TOOLS or (isinstance(tool, str) and tool.startswith("mcp__"))
 
 
@@ -1723,13 +1793,14 @@ def cx_check():
     hook_input = _read_hook_input()
     tool = hook_input.get("tool_name")
 
-    # 0. VS Code "Checkmarx Self-Healing" unticked: in the Claude Code VS Code extension this plugin does
-    #    NOTHING — allow before ANY readiness check (bootstrap, cx, version, auth, licence). That covers the
-    #    file-write tools AND the Checkmarx MCP tools (mcp__*), so a logged-out user with Self-Healing off
-    #    is never asked to sign in. The login observer is not part of Self-Healing and runs as before. The
-    #    terminal `claude` CLI never reads the file. A missing or invalid file means OFF (see above).
-    if _is_self_healing_gated_tool(tool) and _in_vscode() and _ide_self_healing_disabled():
-        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool)
+    # 0. Checkmarx Self-Healing OFF in the IDE hosting Claude Code: this plugin does NOTHING on a file write or
+    #    a Checkmarx MCP call — allow before ANY readiness check (bootstrap, cx, version, auth, licence), so a
+    #    user with Self-Healing off is never asked to sign in. The login observer, the Stop hook and the
+    #    standalone `claude` CLI are not affected. Each IDE reads its own file; the default when the file is
+    #    missing depends on the host (see _ide_self_healing_disabled).
+    host = _ide_host() if _is_self_healing_gated_tool(tool) else None
+    if host is not None and _ide_self_healing_disabled(host):
+        _log("gate_decision", decision="allow", reason_code="self_healing_disabled", tool_name=tool, host=host)
         return
 
     # 1. UNREACHABLE: hooks.json no longer routes Bash to this launcher, and _is_bootstrap_command

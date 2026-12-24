@@ -6,6 +6,25 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
 
 ### Changed in codex-devassist — Unreleased
 
+#### Added — Checkmarx Self-Healing setting for Codex in JetBrains IDEs (AST-200415)
+
+The Checkmarx Self-Healing setting of the Checkmarx plugin for JetBrains now applies to Codex hosted by a
+JetBrains IDE, read from `~/.checkmarx/cx-onboarding-jetbrains.properties` (the file Claude Code already
+uses there). When it is off the plugin does nothing on `apply_patch` or a Checkmarx MCP call (the hooks allow
+at once, `cx_run.sh` skips the native scan). The login recorder and the Stop hook are unchanged.
+
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat`, or rollout originator `air-plugin:idea`, `IntelliJ Air`
+  or `JetBrains.<product>`. Default when the file is missing, invalid or has no key: **off**.
+- JetBrains terminal: originator `codex-tui`, `TERMINAL_EMULATOR` containing `jetbrains`, and not started
+  from a VS Code terminal (`TERM_PROGRAM=vscode`). Default: **off**, the same as the chat.
+- The standalone `codex` CLI matches neither rule and is unchanged.
+- `gate_decision` log events carry `host` (`vscode`, `jetbrains-chat`, `jetbrains-terminal`).
+- The shell stage hands the host to `cx` in `CX_CODEX_HOST` (now also `jetbrains-chat` and
+  `jetbrains-terminal`). Needs ast-cli with Codex-in-JetBrains support to apply the file's scanner flags and
+  severity threshold in the native scan and to label telemetry; without it the plugin's own stand-down still
+  works.
+- Tests: `tests/test_cx_check_jetbrains_self_healing_codex.py`.
+
 **Version bumped to 1.0.4.**
 
 #### Added — shell file writes go through `apply_patch`
@@ -19,8 +38,8 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
 - Telemetry hardening (all plugin copies): nothing read from the state file reaches the worker's command line;
   failed-login loops are bounded by a constant.
 - Tests: `tests/test_cx_check_shell_write_guard_codex.py`, `tests/test_cx_telemetry_hardening.py`.
-- **VS Code Self-Healing:** the shell-write guard stands down in the Codex VS Code extension while Self-Healing is off,
-  like the `apply_patch` gate. A Stop sweep (`cx_check.py stop-sweep`, via `cx_run.sh hooks codex-stop`) scans new
+- **VS Code and JetBrains Self-Healing:** the shell-write guard stands down while the hosting IDE's Self-Healing
+  is off, like the `apply_patch` gate. A Stop sweep (`cx_check.py stop-sweep`, via `cx_run.sh hooks codex-stop`) scans new
   untracked scannable files a shell write left behind and blocks Stop on a finding.
 
 #### Added — user-editable onboarding config and scanner switches (port of the Claude / Copilot plugins)
@@ -38,6 +57,55 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
   remediation). The `apply_patch` gate is unchanged: it does not gate every file for secrets.
 - `cx_log.py`: `admin_config` results `seeded_user_copy` / `merged_user_copy`.
 - Tests: `tests/test_cx_check_scanner_switches_codex.py`.
+
+### Changed in cx-devassist v1.0.6 — Unreleased
+
+#### Added — Checkmarx Self-Healing setting for Claude Code in VS Code (AST-197326)
+
+Claude Code in the VS Code extension loads this plugin and runs its hooks, from the same
+`~/.claude/plugins` folder as the terminal `claude` CLI. The plugin now respects the Checkmarx VS Code
+extension's **Checkmarx Self-Healing** setting, which the extension writes to
+`~/.checkmarx/cx-onboarding-ide.properties` (the same file the Copilot plugin reads). The terminal
+`claude` CLI never reads this file and is unchanged, including `claude` started in VS Code's integrated
+terminal.
+
+- VS Code detection: `CLAUDE_CODE_ENTRYPOINT=claude-vscode` alone. `CLAUDE_CODE_EXECPATH` is not used: a
+  hook process (`PreToolUse`, `PostToolUse`, ...) is never given that variable — only the top-level
+  `claude` process is — so requiring it made detection always report "not VS Code" from a hook. The
+  accepted side effect is that a VS Code fork (Cursor, Windsurf, ...), which reports the same entrypoint,
+  is now treated the same as real VS Code; it still never writes
+  `~/.checkmarx/cx-onboarding-ide.properties` itself. `CLAUDE_PLUGIN_ROOT`, `TERM_PROGRAM` and `VSCODE_*`
+  are not used.
+- Self-Healing is OFF by default in VS Code: with no valid file, or no `cx_self_healing_enabled=true` in it
+  (the extension's **Enable Self-Healing** setting), the file-write gate
+  (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) allows at once, before the bootstrap, cx, version, auth and
+  licence checks, and logs `gate_decision` with `reason_code=self_healing_disabled`. `hooks/cx_run.sh`
+  skips the native file-write scan, and each skill stops with a one-line notice. A missing, invalid or
+  unknown-version file, or a missing key, means off. The Checkmarx MCP gate (`mcp__*`) also stands down in the same way (`cx_run.sh` `claude-pre-tool-use`).
+  The Stop hook is not part of Self-Healing and runs as before.
+- New shared shell helper: `hooks/_cx_ide_host.sh`.
+- Needs ast-cli with Claude-in-VS-Code support to apply the IDE file's scanner flags and severity
+  threshold in the native scan and to label telemetry `Claude-VSCode`; without it the plugin's own
+  stand-down still works.
+
+#### Added — Checkmarx Self-Healing setting for Claude Code in JetBrains IDEs (AST-197342)
+
+The same setting applies to Claude Code hosted by a JetBrains IDE, read from
+`~/.checkmarx/cx-onboarding-jetbrains.properties` (a separate file from the VS Code one). Two surfaces:
+
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat` with `CLAUDE_CODE_ENTRYPOINT=sdk-*`.
+  **Default: off.** A missing, invalid or key-less file means Self-Healing is off until the user turns it on.
+- JetBrains terminal: `CLAUDE_CODE_ENTRYPOINT=cli` with `TERMINAL_EMULATOR` containing `JetBrains`, and not
+  started from a VS Code terminal (`TERM_PROGRAM=vscode`). **Default: on.** A missing, invalid or key-less
+  file keeps the existing CLI scanning. Only a valid file that sets a false value turns it off.
+- A valid file's `cx_self_healing_enabled` key decides the same way as in VS Code: a false value is off, any
+  other value is on.
+- The Checkmarx MCP gate (`mcp__*`) stands down with the file-write scan when Self-Healing is off (same as VS Code).
+- The standalone `claude` CLI outside a JetBrains or VS Code host is unchanged.
+- Needs ast-cli with Claude-in-JetBrains support to apply the IDE file's scanner flags and severity threshold in
+  the native scan; without it the plugin's own stand-down still works.
+
+---
 
 ### Changed in cx-devassist v1.0.5
 
@@ -81,34 +149,6 @@ All notable changes to the Checkmarx Security MCP Server will be documented belo
   (`ast-cli_<tag>_<os>_<arch>.<ext>`).
 - **Limitation:** as for the other engines, the native scan does not read the switches or threshold yet,
   so with secrets off a secret finding can still block a write; the skill reports it as ignored.
-
-#### Added — Checkmarx Self-Healing setting for Claude Code in VS Code (AST-197326)
-
-Claude Code in the VS Code extension loads this plugin and runs its hooks, from the same
-`~/.claude/plugins` folder as the terminal `claude` CLI. The plugin now respects the Checkmarx VS Code
-extension's **Checkmarx Self-Healing** setting, which the extension writes to
-`~/.checkmarx/cx-onboarding-ide.properties` (the same file the Copilot plugin reads). The terminal
-`claude` CLI never reads this file and is unchanged, including `claude` started in VS Code's integrated
-terminal.
-
-- VS Code detection: `CLAUDE_CODE_ENTRYPOINT=claude-vscode` alone. `CLAUDE_CODE_EXECPATH` is not used: a
-  hook process (`PreToolUse`, `PostToolUse`, ...) is never given that variable — only the top-level
-  `claude` process is — so requiring it made detection always report "not VS Code" from a hook. The
-  accepted side effect is that a VS Code fork (Cursor, Windsurf, ...), which reports the same entrypoint,
-  is now treated the same as real VS Code; it still never writes
-  `~/.checkmarx/cx-onboarding-ide.properties` itself. `CLAUDE_PLUGIN_ROOT`, `TERM_PROGRAM` and `VSCODE_*`
-  are not used.
-- Self-Healing is OFF by default in VS Code: with no valid file, or no `cx_self_healing_enabled=true` in it
-  (the extension's **Enable Self-Healing** setting), the file-write gate
-  (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) allows at once, before the bootstrap, cx, version, auth and
-  licence checks, and logs `gate_decision` with `reason_code=self_healing_disabled`. `hooks/cx_run.sh`
-  skips the native file-write scan, and each skill stops with a one-line notice. A missing, invalid or
-  unknown-version file, or a missing key, means off. The Checkmarx MCP gate and the Stop hook are not part of Self-Healing and
-  run as before.
-- New shared shell helper: `hooks/_cx_ide_host.sh`.
-- Needs ast-cli with Claude-in-VS-Code support to apply the IDE file's scanner flags and severity
-  threshold in the native scan and to label telemetry `Claude-VSCode`; without it the plugin's own
-  stand-down still works.
 
 ---
 
@@ -184,12 +224,10 @@ unchanged, including a Copilot CLI started in VS Code's integrated terminal.
   `GITHUB_COPILOT_INTEGRATION_ID=vscode-chat` (VS Code's Copilot CLI chat sessions), then VS Code-shaped
   hook input (`tool_name` / `tool_input` / `hook_event_name` / `session_id`). `TERM_PROGRAM` /
   `VSCODE_*` are not used.
-- Self-Healing is OFF by default in VS Code: with no valid file, or no `cx_self_healing_enabled=true` in it
-  (the extension's **Enable Self-Healing** setting), the file-write gate allows
+- Self-Healing off (valid file, `cx_self_healing_enabled=false`): in VS Code the file-write gate allows
   at once, before the bootstrap, cx, version, auth and licence checks, and logs `gate_decision` with
   `reason_code=self_healing_disabled`. `hooks/cx_run.sh` skips the native scan and the Stop hook, and
-  each skill stops with a one-line notice. A missing, invalid or unknown-version file, or a missing key,
-  means off.
+  each skill stops with a one-line notice. A missing or invalid file means on (today's behaviour).
 - In VS Code, a valid IDE file's `cx_*_scanner_enabled` keys replace the terminal switches (the gate's
   secrets-only carve-out here; the native scan in a cx CLI build that reads the IDE file).
 - `hooks/cx_run.sh` passes its VS Code decision to cx as `CX_COPILOT_HOST=vscode` (and unsets it

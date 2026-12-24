@@ -3,7 +3,7 @@
 The apply_patch gate cannot see a shell command that writes the same content, so two best-effort measures cover
 it: `cx_check.py shell-write-guard` (PreToolUse on Bash, reached through cx_record_login.sh) denies a shell write
 that creates a file with inline content (the guard itself lives upstream; here it is tested only for the VS Code stand-down), and `cx_check.py stop-sweep` (Stop) scans NEW untracked scannable files and
-blocks the stop on a finding. Both stand down in VS Code while Self-Healing is off.
+blocks the stop on a finding. Both stand down in VS Code or JetBrains while Self-Healing is off.
 
 Run: python3 tests/test_cx_check_shell_write_codex.py    (stdlib only)
 """
@@ -125,6 +125,12 @@ class Guard(_Home):
     def test_vscode_with_self_healing_on_denies(self):
         self.assertIsNotNone(self.decision("echo x > Demo.java", originator=_VSCODE, ide=_IDE_ON))
 
+    def test_jetbrains_follows_its_own_self_healing_file(self):
+        self.assertIsNone(self.decision("echo x > Demo.java", originator="air-plugin:idea"))
+        with open(os.path.join(self.home, ".checkmarx", "cx-onboarding-jetbrains.properties"), "w") as handle:
+            handle.write(_IDE_ON)
+        self.assertIsNotNone(self.decision("echo x > Demo.java", originator="air-plugin:idea"))
+
     def test_other_hosts_never_read_the_ide_file(self):
         self.assertIsNotNone(self.decision("echo x > Demo.java", originator=_TERMINAL, ide=_IDE_OFF))
         self.assertIsNotNone(self.decision("echo x > Demo.java"))
@@ -239,6 +245,14 @@ class StopSweep(_Home):
         self.write("Demo.java")
         with unittest.mock.patch.dict(os.environ, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": _VSCODE, "HOME": self.home,
                                                    "USERPROFILE": self.home}):
+            decision, scanner = self.sweep(lambda *_: "finding", ["Demo.java"])
+        self.assertIsNone(decision)
+        self.assertEqual(scanner.call_count, 0)
+
+    def test_jetbrains_with_self_healing_off_stands_down(self):
+        self.write("Demo.java")
+        with unittest.mock.patch.dict(os.environ, {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "air-plugin:idea",
+                                                   "HOME": self.home, "USERPROFILE": self.home}):
             decision, scanner = self.sweep(lambda *_: "finding", ["Demo.java"])
         self.assertIsNone(decision)
         self.assertEqual(scanner.call_count, 0)
