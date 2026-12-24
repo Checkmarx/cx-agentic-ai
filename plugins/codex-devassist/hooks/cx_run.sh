@@ -87,6 +87,13 @@ elif command -v cx >/dev/null 2>&1; then
     _CX_RESOLVED_TIER="path"
 fi
 
+# This script's own directory, used by every stage below (set -u: it must exist before first use).
+case "$0" in
+    */*)  _CXRUN_DIR=${0%/*} ;;
+    *\\*) _CXRUN_DIR=${0%\\*} ;;
+    *)    _CXRUN_DIR=. ;;
+esac
+
 # First-run seeding of ~/.checkmarx/cx-onboarding.properties. Every cx_run.sh call (including the MCP
 # bridge spawn at session start, which fires before any apply_patch hook) is a chance to create the
 # user copy after an install. The cheap file test keeps the Python spawn off the hot path once the file
@@ -128,6 +135,34 @@ case "${1:-} ${2:-}" in
             if cx_codex_host_file "$_CXRUN_HOST" && cx_ide_self_healing_off "$_cxide_name"; then
                 exit 0
             fi
+        fi
+        ;;
+esac
+
+# STOP SWEEP: shell writes are not scanned, so when the turn ends scan the NEW untracked scannable files a shell
+# write could have created (cx_check.py `stop-sweep`, same scan as apply_patch) and, on a finding, answer the Stop
+# hook with a `block` decision so the model fixes the file with apply_patch. Best effort and fail open: any problem
+# prints nothing and the normal `cx hooks codex-stop` runs. Like the apply_patch gate it stands down in VS Code
+# or JetBrains while Self-Healing is off. The payload is read once here and replayed to cx below.
+case "${1:-} ${2:-}" in
+    "hooks codex-stop")
+        _CXRUN_INPUT=$(cat)
+        _CXRUN_HAVE_INPUT=1
+        _CXRUN_SWEEP_PY="$_CXRUN_DIR/cx_check.py"
+        if command -v cygpath >/dev/null 2>&1; then
+            _CXRUN_SWEEP_PY=$(cygpath -w "$_CXRUN_SWEEP_PY" 2>/dev/null) || _CXRUN_SWEEP_PY="$_CXRUN_DIR/cx_check.py"
+        fi
+        _CXRUN_SWEEP=$(
+            export PYTHONUTF8=1
+            for _cxrun_py in python3 python "py -3"; do
+                command -v "${_cxrun_py%% *}" >/dev/null 2>&1 || continue
+                # shellcheck disable=SC2086
+                printf '%s' "$_CXRUN_INPUT" | $_cxrun_py "$_CXRUN_SWEEP_PY" stop-sweep 2>/dev/null && break
+            done
+        )
+        if [ -n "$_CXRUN_SWEEP" ]; then
+            printf '%s\n' "$_CXRUN_SWEEP"
+            exit 0
         fi
         ;;
 esac
@@ -319,6 +354,11 @@ if [ -n "$CX_RESOLVED" ]; then
             exit 1
         fi
         # ok / dev / guard-unavailable — fall through to the plain exec below.
+    fi
+    if [ "$_CXRUN_HAVE_INPUT" = 1 ]; then
+        # stdin was already read above (host check / stop sweep): replay it.
+        printf '%s' "$_CXRUN_INPUT" | "$CX_RESOLVED" "$@"
+        exit $?
     fi
     exec "$CX_RESOLVED" "$@"
 fi

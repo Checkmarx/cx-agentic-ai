@@ -2459,6 +2459,170 @@ def cx_record_login():
         _telemetry("note_login_command", _bash_command(hook_input))
 
 
+# --- Stop sweep for shell-written files ----------------------------------------------------------------
+#
+# The apply_patch gate cannot see a file a shell command wrote. `shell-write-guard` (below, via
+# cx_record_login.sh) denies the common inline-content writes up front; this `stop-sweep` (Stop, via
+# cx_run.sh) is the safety net: it scans the NEW untracked files a shell write could have left behind, through
+# the same `cx hooks codex-pre-file-write` scan, and makes the model fix any finding before it stops. Both are
+# heuristics (Codex documents tool hooks as a guardrail, not an enforcement boundary) and both stand down
+# exactly where the apply_patch gate does: in VS Code or JetBrains with Self-Healing off. Everywhere else they run.
+
+def _is_scannable_path(path):
+    """True when one of the Checkmarx engines scans this path (same table as _is_scannable_file). An unreadable
+    config answers False: these two measures are best effort and must never turn a broken file into a block."""
+    try:
+        table = _load_scannable_files()
+        if table is None:
+            return False
+        base = _effective_basename(os.path.basename(path.replace("\\", "/").rstrip("/")).lower())
+        if not base:
+            return False
+        if base in table["base"]:
+            return True
+        _root, ext = os.path.splitext(base)
+        if ext and ext in table["ext"]:
+            return True
+        if any(base.endswith(suffix) for suffix in table["suffix"]):
+            return True
+        prefix_kind = _PREFIX_KINDS_BY_EXT.get(ext)
+        return bool(prefix_kind and any(base.startswith(prefix) for prefix in table[prefix_kind]))
+    except Exception:
+        return False
+
+
+def _shell_measures_stand_down(hook_input):
+    """True in VS Code or JetBrains while that IDE's Self-Healing is off: the same rule as the apply_patch gate."""
+    host = _codex_host(hook_input)
+    return host in (HOST_VSCODE,) + _JETBRAINS_HOSTS and _ide_self_healing_disabled(host)
+
+
+_SWEEP_MAX_FILES = 5
+_SWEEP_MAX_BYTES = 256 * 1024
+_SWEEP_WINDOW_SECONDS = 3600
+_SWEEP_MAX_BLOCKS = 3
+_SWEEP_STATE = "cx_stop_sweep.json"
+
+
+def _sweep_state_path():
+    return os.path.join(_AGENT_LOG_DIR, _SWEEP_STATE) if _AGENT_LOG_DIR else ""
+
+
+def _load_sweep_state():
+    try:
+        with open(_sweep_state_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_sweep_state(state):
+    try:
+        os.makedirs(_AGENT_LOG_DIR, exist_ok=True)
+        with open(_sweep_state_path(), "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+    except Exception:
+        pass
+
+
+def _untracked_files(cwd):
+    """Paths (relative to cwd) of untracked, not-ignored files in the git work tree at cwd, or []."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "status", "--porcelain", "-z", "--untracked-files=all", "--", "."],
+                              capture_output=True, timeout=20)
+        if proc.returncode != 0:
+            return []
+        entries = proc.stdout.decode("utf-8", "replace").split("\0")
+        return [e[3:] for e in entries if e.startswith("?? ") and len(e) > 3]
+    except Exception:
+        return []
+
+
+def _add_file_patch(rel_path, text):
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    body = "".join("+" + line + "\n" for line in lines)
+    return "*** Begin Patch\n*** Add File: " + rel_path.replace("\\", "/") + "\n" + body + "*** End Patch"
+
+
+def _scan_new_file(cx, cwd, session_id, rel_path, text):
+    """The deny reason cx's apply_patch scan gives for this file as a NEW file, or "" when it is clean or the
+    scan could not run (fail open: a sweep must never block on an infrastructure error)."""
+    payload = {"session_id": session_id, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+               "tool_input": {"command": _add_file_patch(rel_path, text)}}
+    env = dict(os.environ)
+    env["CX_CODEX_HOST"] = _codex_host(None) or env.get("CX_CODEX_HOST", "")
+    try:
+        proc = subprocess.run([cx, "hooks", "codex-pre-file-write"], input=json.dumps(payload).encode("utf-8"),
+                              capture_output=True, timeout=60, env=env)
+        out = json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        specific = out.get("hookSpecificOutput") if isinstance(out, dict) else None
+        if isinstance(specific, dict) and specific.get("permissionDecision") == "deny":
+            return str(specific.get("permissionDecisionReason") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def cx_stop_sweep():
+    """`cx_check.py stop-sweep`: on Stop, scan the NEW untracked scannable files a shell write could have created
+    since the last sweep, and print a Stop `block` decision when one has a finding so the model fixes it. Prints
+    nothing otherwise."""
+    hook_input = _read_hook_input()
+    if hook_input.get("stop_hook_active") is True or _shell_measures_stand_down(hook_input):
+        return
+    cwd = hook_input.get("cwd")
+    if not isinstance(cwd, str) or not os.path.isdir(cwd):
+        return
+    cx = _cx_exe()
+    if not cx:
+        return
+    session = str(hook_input.get("session_id") or "")
+    state = _load_sweep_state()
+    mine = state.get(session) if isinstance(state.get(session), dict) else {}
+    seen, blocks = mine.get("seen", {}), int(mine.get("blocks", 0) or 0)
+    if blocks >= _SWEEP_MAX_BLOCKS:
+        return
+    now = time.time()
+    denied, checked = [], 0
+    for rel in _untracked_files(cwd):
+        if checked >= _SWEEP_MAX_FILES:
+            break
+        full = os.path.join(cwd, rel)
+        try:
+            stat = os.stat(full)
+        except OSError:
+            continue
+        if not _is_scannable_path(rel) or stat.st_size > _SWEEP_MAX_BYTES or now - stat.st_mtime > _SWEEP_WINDOW_SECONDS:
+            continue
+        key = rel + "|" + str(int(stat.st_mtime))
+        if seen.get(rel) == key:
+            continue
+        checked += 1
+        try:
+            with open(full, "r", encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        reason = _scan_new_file(cx, cwd, session, rel, text)
+        if reason:
+            denied.append((rel, reason))
+        else:
+            seen[rel] = key
+    mine = {"seen": seen, "blocks": blocks + (1 if denied else 0)}
+    state[session] = mine
+    _save_sweep_state(state)
+    if denied:
+        _log("gate_decision", decision="deny", reason_code="stop_sweep_finding", tool_name="Stop")
+        files = ", ".join(rel for rel, _ in denied)
+        print(json.dumps({"decision": "block", "reason": _tag(
+            "Checkmarx found a security finding in " + files + ", which was created without going through "
+            "apply_patch (shell writes are not scanned). Fix it by rewriting the file with apply_patch.\n\n"
+            + "\n\n".join(reason for _rel, reason in denied))}))
+
+
 def _fail_closed_on_crash():
     """Last-resort deny printed if the gate itself crashes. A fail-CLOSED guard: an unexpected
     error inside cx_check() must still BLOCK via a decided deny (exit 0 + permissionDecision:
@@ -2588,6 +2752,8 @@ def cx_shell_write_guard():
     command = _bash_command(hook_input)
     if not command or _is_bootstrap_command(hook_input) or _is_observable_login_command(hook_input):
         return
+    if _shell_measures_stand_down(hook_input):
+        return
     target = shell_file_write_violation(command)
     if not target:
         return
@@ -2633,6 +2799,15 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "record-login":
         try:
             cx_record_login()
+        except BaseException:
+            pass
+        sys.exit(0)
+
+    # Stop sweep: best effort, a failure inside it never costs the developer their turn. Only the Stop block
+    # decision it prints reaches Codex.
+    if len(sys.argv) > 1 and sys.argv[1] == "stop-sweep":
+        try:
+            cx_stop_sweep()
         except BaseException:
             pass
         sys.exit(0)
