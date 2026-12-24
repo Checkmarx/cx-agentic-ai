@@ -38,6 +38,9 @@ at once, `cx_run.sh` skips the native scan). The login recorder and the Stop hoo
 - Telemetry hardening (all plugin copies): nothing read from the state file reaches the worker's command line;
   failed-login loops are bounded by a constant.
 - Tests: `tests/test_cx_check_shell_write_guard_codex.py`, `tests/test_cx_telemetry_hardening.py`.
+- **VS Code and JetBrains Self-Healing:** the shell-write guard stands down while the hosting IDE's Self-Healing
+  is off, like the `apply_patch` gate. A Stop sweep (`cx_check.py stop-sweep`, via `cx_run.sh hooks codex-stop`) scans new
+  untracked scannable files a shell write left behind and blocks Stop on a finding.
 
 #### Added — user-editable onboarding config and scanner switches (port of the Claude / Copilot plugins)
 
