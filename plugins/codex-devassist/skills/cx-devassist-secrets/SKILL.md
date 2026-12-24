@@ -55,6 +55,8 @@ On JetBrains, apply the first rule that matches:
 
 ## Scanner switch (check first)
 
+**If `~/.checkmarx/cx-onboarding.properties` does not exist yet** (a brand-new session, before any hook has run), create it first: copy this plugin's `config/cx-onboarding.properties` there (from this skill's folder it is `../../config/cx-onboarding.properties`), creating the `.checkmarx` folder if needed. **Never overwrite or edit a file that already exists.** If the copy is not possible, continue — a missing file means enabled.
+
 Read `~/.checkmarx/cx-onboarding.properties` (Windows: `%USERPROFILE%\.checkmarx\cx-onboarding.properties`). If it contains `cx_secret_scanner_enabled=false` (also `0`/`no`/`off`/`disabled`), the user has turned the secrets scanner off: **do not run the scan or remediate**; reply with one line saying secrets scanning is disabled in that file, then stop. A missing file, a missing key or any other value means enabled — continue. If `cx_severity_threshold` is set (`low`|`medium`|`high`|`critical`, default `high`), report and remediate only secret findings at or above that severity; leave findings below it untouched. This switch and the threshold never block a hook.
 
 > **Codex note:** whether the native `cx hooks codex-pre-file-write` scan also runs the secret engine
