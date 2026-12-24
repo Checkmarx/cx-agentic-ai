@@ -103,6 +103,35 @@ if [ ! -f "${HOME:-/nonexistent}/.checkmarx/cx-onboarding.properties" ] \
     done
 fi
 
+# When Self-Healing is OFF in VS Code or JetBrains, pre-file-write and pre-tool-use
+# hooks allow operations without invoking cx. Missing IDE config defaults to OFF.
+# Other Codex hosts never read IDE config; Stop and other hooks remain unchanged.
+# Read the payload once and replay it downstream; pass the detected host via
+# CX_CODEX_HOST, clearing it when unknown. A missing helper preserves prior behaviour
+# (Self-Healing remains enabled).
+_CXRUN_HAVE_INPUT=0
+_CXRUN_INPUT=""
+case "${1:-} ${2:-}" in
+    "hooks codex-pre-file-write" | "hooks codex-pre-tool-use")
+        _CXRUN_INPUT=$(cat)
+        _CXRUN_HAVE_INPUT=1
+        unset CX_CODEX_HOST
+        _CXRUN_HOSTDIR=$(cd "$(dirname "$0")" && pwd)
+        if [ -n "$_CXRUN_HOSTDIR" ] && [ -f "$_CXRUN_HOSTDIR/_cx_ide_host.sh" ]; then
+            # shellcheck source=_cx_ide_host.sh
+            . "$_CXRUN_HOSTDIR/_cx_ide_host.sh"
+            _CXRUN_HOST=$(cx_codex_host "$_CXRUN_INPUT")
+            if [ -n "$_CXRUN_HOST" ]; then
+                CX_CODEX_HOST=$_CXRUN_HOST
+                export CX_CODEX_HOST
+            fi
+            if cx_codex_host_file "$_CXRUN_HOST" && cx_ide_self_healing_off "$_cxide_name"; then
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
 # Whether this invocation IS the blocking scan decision (pre-tool-use / pre-file-write) — the same
 # substring match used below in the cx-unresolved branch, kept in lockstep with it. Advisory
 # lifecycle hooks (stop/idle/prompt) are not security decisions and stay on the plain exec fast path.
@@ -158,7 +187,7 @@ if [ -n "$CX_RESOLVED" ]; then
         # nothing downstream could ever see or log the actual vulnerability/policy block (AST-162014).
         # stderr still streams straight through (command substitution only captures stdout); stdin is
         # read once here and replayed to cx unchanged.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_OUTPUT=$(printf '%s' "$_CXRUN_INPUT" | "$CX_RESOLVED" "$@")
         _CXRUN_STATUS=$?
 
@@ -304,7 +333,7 @@ case "${1:-} ${2:-}" in
         # never run through the Bash tool (the deadlock). Read stdin ONLY now — safe because cx was
         # never exec'd (resolution failed above), so nothing downstream consumes it. The shared matcher
         # (mirroring cx_check.sh / cx_check.py) keeps the two shell stages from drifting.
-        _CXRUN_INPUT=$(cat)
+        [ "$_CXRUN_HAVE_INPUT" = 1 ] || _CXRUN_INPUT=$(cat)
         _CXRUN_DIR=$(cd "$(dirname "$0")" && pwd)
         if [ -n "$_CXRUN_DIR" ] && [ -f "$_CXRUN_DIR/_cx_bootstrap_match.sh" ]; then
             . "$_CXRUN_DIR/_cx_bootstrap_match.sh"
