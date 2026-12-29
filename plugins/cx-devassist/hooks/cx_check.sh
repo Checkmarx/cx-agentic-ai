@@ -89,6 +89,21 @@ if [ -z "$PYTHON_BIN" ]; then
         . "$SCRIPT_DIR/_cx_bootstrap_match.sh"
         cx_is_bootstrap_command "$INPUT" "$SCRIPT_DIR" && exit 0
     fi
+    # SELF-HEALING WITHOUT PYTHON. When Checkmarx Self-Healing is OFF in the IDE hosting Claude Code, the gate
+    # stands down for the file-write and Checkmarx MCP tools — the same rule as cx_check.py step 0, and it needs
+    # no Python. Only a tool the gate guards can stand down: the tool name must be read from the payload and
+    # match, otherwise the deny below stays (fail CLOSED). The bootstrap carve-out above is unaffected.
+    if [ -f "$SCRIPT_DIR/_cx_ide_host.sh" ]; then
+        . "$SCRIPT_DIR/_cx_ide_host.sh"
+        _cxcheck_tool=$(printf '%s' "$INPUT" | grep -o '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
+        case "$_cxcheck_tool" in
+            Write | Edit | MultiEdit | NotebookEdit | mcp__*)
+                if cx_ide_host_file && cx_ide_self_healing_off "$_cxide_name"; then
+                    exit 0
+                fi
+                ;;
+        esac
+    fi
     # NO file-type carve-out here, deliberately. The scannable-file rule lives in exactly ONE place —
     # cx_check.py's _is_scannable_file — and cannot be evaluated without Python. An earlier revision
     # reimplemented it in POSIX shell so a Python-less host would not be "more restricted than a

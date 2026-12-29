@@ -55,6 +55,7 @@ def _enum(allowed):
     return coerce
 
 
+_HOST_ENUM = _enum({"vscode", "jetbrains", "jetbrains-chat", "jetbrains-terminal"})
 _VERSION_STATES = _enum({"ok", "dev", "below", "incapable", "unrunnable", "unknown"})
 
 # Per-event ALLOWLIST. Only these keys are ever written, each through its coercer.
@@ -65,6 +66,11 @@ _EVENTS = {
         "tool_name": _token,
         "version_state": _VERSION_STATES,
         "exit_code": _as_int,
+        "host": _HOST_ENUM,
+    },
+    "host_detection_error": {
+        "host": _HOST_ENUM,
+        "error": _token,
     },
     "bootstrap": {
         "mode": _enum({"install", "upgrade", "unknown"}),

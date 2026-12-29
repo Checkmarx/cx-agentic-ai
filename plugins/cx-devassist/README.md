@@ -14,7 +14,7 @@ other engine can scan: nothing would have been scanned there, so blocking them c
 without buying protection. See [Scannable file types](#scannable-file-types).
 
 > **Secrets engine caveat:** the native secret scan in `cx hooks claude-pre-file-write` needs cx
-> 2.3.75 or later (the plugin's minimum). It fails open on a scanner error, a licence or feature-flag
+> 2.3.76 or later (the plugin's minimum). It fails open on a scanner error, a licence or feature-flag
 > miss, or a crash, and on an `Edit` only **new** secrets block.
 
 Part of [Checkmarx Agentic AI](../../README.md).
@@ -230,6 +230,52 @@ Stored in `cx_login_history.json` in the gate's private `0700` state dir (honour
 The observer is **not** a gate: it emits no decision and exits 0 on every path, including a missing
 Python or an unwritable state dir. It cannot block a command. OAuth only — an API-key setup
 (`cx configure set --prop-name cx_apikey …`) carries no URL/tenant to record.
+
+---
+
+## Checkmarx Self-Healing in VS Code and JetBrains
+
+Claude Code can run this plugin inside a VS Code or JetBrains IDE. Each IDE has its own Checkmarx
+"Self-Healing" setting, which the IDE's Checkmarx plugin writes to its own file. The setting controls only
+**automatic file-write scanning**. It does not control installing or signing in to the `cx` CLI, the Checkmarx
+MCP tools, or the session-stop hook.
+
+| Host | Where Claude Code runs | Checkmarx setting | File the plugin reads | Default when the file is missing |
+|---|---|---|---|---|
+| VS Code | the Claude Code VS Code extension | **Checkmarx Self-Healing → Enable Self-Healing** | `~/.checkmarx/cx-onboarding-ide.properties` | **off** |
+| JetBrains AI chat | the Claude Agent chat in a JetBrains IDE | **Enable Self-Healing** in the Checkmarx plugin settings | `~/.checkmarx/cx-onboarding-jetbrains.properties` | **off** |
+| JetBrains terminal | `claude` started in a JetBrains IDE's integrated terminal | the same JetBrains setting | `~/.checkmarx/cx-onboarding-jetbrains.properties` | **off** |
+
+The file's `cx_self_healing_enabled` key decides when the file is present and valid:
+
+- `false`, `0`, `no`, `off` or `disabled` → Self-Healing **off**.
+- Any other value, including `true` → Self-Healing **on**.
+- A missing, unreadable, oversized or unknown-version file, or a file without the key, means Self-Healing is **off**.
+
+**When Self-Healing is off** (the file-write and Checkmarx MCP hooks allow at once, with no scan or policy check):
+
+- File writes (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) are not scanned, and the native scan does not run.
+- Checkmarx MCP tool calls (`mcp__*`) are allowed without the policy gate.
+- The skills (`cx-devassist-asca`, `-kics`, `-sca`, `-secrets`) stop with a one-line notice and do not remediate.
+- **Still active:** the Checkmarx MCP bridge, the login observer, and the session-stop hook
+  (`cx hooks claude-stop`). None of these is file-write scanning. In VS Code, the `/cx-cli-setup` skill stops
+  when Self-Healing is off, as in AST-197326; the JetBrains skill text does not stop it.
+
+**When Self-Healing is on:** file writes are scanned and blocked as usual, and Claude fixes the findings with the
+Checkmarx MCP.
+
+Each IDE writes its own file, so the two never overwrite each other. A plugin reads only the file for the host
+it runs in. The host is detected from the environment Claude Code sets:
+
+- VS Code: `CLAUDE_CODE_ENTRYPOINT=claude-vscode`. A VS Code fork such as Cursor or Windsurf reports the same
+  entrypoint and is treated the same as real VS Code, since a hook process does not receive the extension's
+  install path.
+- JetBrains AI chat: `IJ_MCP_LAUNCH_ORIGIN=air-chat` with `CLAUDE_CODE_ENTRYPOINT=sdk-*`.
+- JetBrains terminal: `CLAUDE_CODE_ENTRYPOINT=cli` with `TERMINAL_EMULATOR` containing `JetBrains`, and not
+  started from a VS Code terminal (`TERM_PROGRAM=vscode`).
+
+The standalone `claude` CLI, outside any of these hosts, never reads either file and keeps its existing behaviour.
+A host signal that is missing or not an exact match means the hook is not in that host and does not stand down.
 
 ---
 

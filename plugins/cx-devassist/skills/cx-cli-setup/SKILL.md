@@ -17,6 +17,19 @@ Resources); this router is the spine.
 - The developer explicitly runs `/cx-cli-setup` to reconfigure or reauthenticate
 - The plugin detected expired credentials and needs a re-auth step
 
+## Checkmarx Self-Healing (check first)
+
+Self-Healing applies only when Claude Code runs inside a VS Code or JetBrains IDE. Identify the host with your shell tool, for example `echo "$CLAUDE_CODE_ENTRYPOINT|$IJ_MCP_LAUNCH_ORIGIN|$TERMINAL_EMULATOR|$TERM_PROGRAM"`:
+
+- **VS Code** (the Claude Code VS Code extension): `CLAUDE_CODE_ENTRYPOINT` is `claude-vscode`. A VS Code fork such as Cursor or Windsurf reports the same value and is treated the same way here. Read `~/.checkmarx/cx-onboarding-ide.properties`.
+- **JetBrains AI chat**: `IJ_MCP_LAUNCH_ORIGIN` is `air-chat` and `CLAUDE_CODE_ENTRYPOINT` starts with `sdk`. Read `~/.checkmarx/cx-onboarding-jetbrains.properties`.
+- **JetBrains integrated terminal**: `CLAUDE_CODE_ENTRYPOINT` is `cli`, `TERMINAL_EMULATOR` contains `JetBrains`, and `TERM_PROGRAM` is not `vscode`. Read `~/.checkmarx/cx-onboarding-jetbrains.properties`.
+- **Anything else**, including the standalone `claude` CLI: skip this step and continue.
+
+On Windows the file is `%USERPROFILE%\.checkmarx\<file name>`. The file is valid when it exists, is readable, is at most 8 KB, and has `cx_schema_version` absent or `1`. Self-Healing is **off** when the file is missing or invalid, when `cx_self_healing_enabled` is missing, or when its value is `false`, `0`, `no`, `off` or `disabled`. Any other value turns it **on**.
+
+If Self-Healing is **off**: **do not install, upgrade or authenticate cx**; reply with one line saying Checkmarx Self-Healing is disabled in VS Code or JetBrains settings (whichever host you are in), then stop. If Self-Healing is **on**: continue with the steps below.
+
 ## Phase 0 — Assess Current State
 
 Run both checks to decide where to enter:

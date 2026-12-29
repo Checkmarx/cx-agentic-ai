@@ -10,6 +10,8 @@ ONE PROCESS: this imports cx-devassist's cx_check (via _gatelib), so run-tests.s
 interpreter (one process can only hold one module named `cx_check`).
 """
 
+_IDE_HOST_KEYS = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "IJ_MCP_LAUNCH_ORIGIN",
+                   "TERMINAL_EMULATOR", "TERM_PROGRAM")
 import io
 import json
 import os
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 
 from _gatelib import cx_check
@@ -338,6 +341,14 @@ class SwitchesOnlyNarrowTheGate(_TempHome):
                                                      "tool_input": {"file_path": "README.md"}}))
 
     def _gate(self, hook_input):
+        # Pin the host: the standalone `claude` CLI (never an IDE), whatever shell runs the suite.
+        with mock.patch.dict(os.environ):
+            for key in _IDE_HOST_KEYS:
+                os.environ.pop(key, None)
+            os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+            return self._gate_standalone(hook_input)
+
+    def _gate_standalone(self, hook_input):
         orig = (cx_check._read_hook_input, cx_check.shutil.which, cx_check._cx_exe_with_tier)
         cx_check._read_hook_input = lambda: hook_input
         cx_check.shutil.which = lambda name: None
